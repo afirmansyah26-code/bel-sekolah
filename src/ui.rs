@@ -1,0 +1,3457 @@
+//! UI utama Bel Sekolah: shell `Open plane` dengan tema Material Design 3.
+//! - Sidebar kiri: identitas, jam langsung, 4 navigasi, kontrol bel manual & darurat, mode cepat.
+//! - `Jadwal Bel`: tabel Material 3 header tetap dengan garis pemisah kolom & tombol pil aksi,
+//!   plus strip bawah 2 kolom sejajar (`3 Bel Berikutnya` & `Riwayat`).
+//! - `Jam Besar`: layar jarak jauh + Mode Fokus.
+//! - `Tanggal Khusus`: format tanggal Indonesia (`DD-MM-YYYY`) dengan pratinjau langsung.
+//! - `Pengaturan`: 4 kartu Material 2 kolom dengan lebar dan tepi sejajar presisi.
+
+use crate::schedule::{
+    Alarm, Days, Schedule, SpecialDate, SpecialDateMode, Template, TEMPLATE_PRESETS,
+};
+use crate::theme::{self, PaletteTokens, ThemeFont, ThemeMode, ThemePalette};
+use crate::{AppTab, BelApp, PendingDelete};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Weekday};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Order, Pos2, RichText, Stroke, Vec2};
+
+impl BelApp {
+    pub fn draw_main(&mut self, ctx: &egui::Context) {
+        let tokens = self.theme.tokens();
+
+        // Navigasi keyboard: Escape menutup modal teratas atau keluar dari Mode Fokus Jam Besar.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.pending_delete.is_some() {
+                self.pending_delete = None;
+            } else if self.pin_dialog_open {
+                self.pin_dialog_open = false;
+            } else if self.editing {
+                self.editing = false;
+            } else if self.active_tab == AppTab::Dashboard && self.dashboard_focus_mode {
+                self.dashboard_focus_mode = false;
+            }
+        }
+
+        // --- Sidebar kiri (`Open plane` shell) ---
+        let show_sidebar = !(self.active_tab == AppTab::Dashboard && self.dashboard_focus_mode);
+        if show_sidebar {
+            self.draw_sidebar(ctx, &tokens);
+        }
+
+        // --- Kanvas utama sesuai halaman aktif ---
+        let central_frame = Frame::new()
+            .fill(tokens.bg)
+            .inner_margin(Margin::symmetric(20, 16));
+
+        egui::CentralPanel::default()
+            .frame(central_frame)
+            .show(ctx, |ui| match self.active_tab {
+                AppTab::Schedule => self.draw_schedule_view(ui, &tokens),
+                AppTab::Dashboard => self.draw_dashboard_view(ui, &tokens),
+                AppTab::SpecialDates => self.draw_special_dates_view(ui, &tokens),
+                AppTab::Settings => self.draw_settings_view(ctx, ui, &tokens),
+            });
+
+        // --- Modal Material Design 3 mengambang dengan scrim redup ---
+        if self.editing && !self.pin_locked {
+            draw_modal_scrim(ctx, &tokens);
+            self.draw_editor_dialog(ctx, &tokens);
+        }
+        if self.pin_dialog_open {
+            draw_modal_scrim(ctx, &tokens);
+            self.draw_pin_dialog(ctx, &tokens);
+        }
+        if self.pending_delete.is_some() && !self.pin_locked {
+            draw_modal_scrim(ctx, &tokens);
+            self.draw_delete_confirm_dialog(ctx, &tokens);
+        }
+
+        // --- Popup peringatan (fallback non-Windows; di Windows tampil sebagai popup desktop mandiri) ---
+        #[cfg(not(windows))]
+        if let Some(text) = self.warning_popup.clone() {
+            if self.warning_open {
+                let mut close = false;
+                egui::Window::new("Peringatan Bel")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut self.warning_open)
+                    .show(ctx, |ui| {
+                        ui.label(RichText::new(text).strong());
+                        ui.label("Bel utama tetap bunyi di jamnya, walau popup ini ditutup.");
+                        if ui.add(theme::filled_button("Tutup", &tokens)).clicked() {
+                            close = true;
+                        }
+                    });
+                if close {
+                    self.warning_open = false;
+                }
+            }
+        }
+    }
+
+    /// Sidebar navigasi kiri (`Open plane`, lebar 206 px, kontrol bawah selalu tampil rapi).
+    fn draw_sidebar(&mut self, ctx: &egui::Context, tokens: &PaletteTokens) {
+        let now = Local::now();
+        let sidebar_frame = Frame::new()
+            .fill(tokens.bg)
+            .inner_margin(Margin::symmetric(14, 16));
+
+        egui::SidePanel::left("nav_sidebar")
+            .frame(sidebar_frame)
+            .resizable(false)
+            .exact_width(206.0)
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                let w = ui.available_width();
+
+                // Identitas produk dengan ikon aplikasi Material Design 3
+                ui.horizontal(|ui| {
+                    if let Some(tex) = &self.app_icon_tex {
+                        ui.add(egui::Image::new((tex.id(), Vec2::splat(24.0))));
+                    } else {
+                        theme::paint_bell_mark(ui, tokens.primary);
+                    }
+                    ui.label(
+                        RichText::new("Bel Sekolah")
+                            .size(16.5)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                });
+
+                ui.add_space(12.0);
+
+                // Jam langsung & tanggal ringkas
+                Frame::new()
+                    .fill(tokens.surface_container)
+                    .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new(now.format("%H:%M:%S").to_string())
+                                .monospace()
+                                .strong()
+                                .size(20.0)
+                                .color(tokens.on_surface),
+                        );
+                        ui.label(
+                            RichText::new(format_tanggal_ringkas_id(&now))
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
+                    });
+
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new("Navigasi")
+                        .size(11.5)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(4.0);
+
+                let sp_badge = if self.special_dates.entries.is_empty() {
+                    None
+                } else {
+                    Some(self.special_dates.entries.len().to_string())
+                };
+
+                if theme::sidebar_nav_item(
+                    ui,
+                    "Jadwal Bel",
+                    None,
+                    self.active_tab == AppTab::Schedule,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::Schedule {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::Schedule;
+                }
+                if theme::sidebar_nav_item(
+                    ui,
+                    "Jam Besar",
+                    None,
+                    self.active_tab == AppTab::Dashboard,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::Dashboard {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::Dashboard;
+                    self.editing = false;
+                }
+                if theme::sidebar_nav_item(
+                    ui,
+                    "Tanggal Khusus",
+                    sp_badge.as_deref(),
+                    self.active_tab == AppTab::SpecialDates,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::SpecialDates {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::SpecialDates;
+                    self.editing = false;
+                    if self.special_date_input.trim().is_empty() {
+                        self.special_date_input = Local::now().format("%d-%m-%Y").to_string();
+                    }
+                }
+                if theme::sidebar_nav_item(
+                    ui,
+                    "Pengaturan",
+                    None,
+                    self.active_tab == AppTab::Settings,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::Settings {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::Settings;
+                    self.editing = false;
+                }
+
+                // Dorong blok kontrol bawah rapi dengan ruang napas lega di tepi bawah sidebar
+                let pin_extra = if self.pin_config.is_set() { 44.0 } else { 0.0 };
+                let bottom_block_h = 212.0 + pin_extra;
+                let spacer = (ui.available_height() - bottom_block_h).max(12.0);
+                ui.add_space(spacer);
+
+                if self.pin_config.is_set() {
+                    if self.pin_locked {
+                        if ui
+                            .add_sized(
+                                [w, 28.0],
+                                theme::warning_button("Buka Kunci (PIN)", tokens),
+                            )
+                            .clicked()
+                        {
+                            self.open_pin_dialog(false);
+                        }
+                    } else if ui
+                        .add_sized([w, 28.0], theme::secondary_button("Kunci Pengaturan", tokens))
+                        .clicked()
+                    {
+                        self.pin_locked = true;
+                        self.editing = false;
+                        self.status = "Pengaturan dikunci dengan PIN.".to_string();
+                        self.push_log("Pengaturan dikunci dengan PIN.");
+                    }
+                    ui.add_space(8.0);
+                }
+
+                ui.label(
+                    RichText::new("Kontrol Bel")
+                        .size(11.5)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(4.0);
+
+                // Baris Bunyikan + Stop Bel berdampingan presisi
+                let half_w = (w - 6.0) / 2.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add_sized([half_w, 28.0], theme::secondary_button("Bunyikan", tokens))
+                        .on_hover_text("Bunyikan bel manual sekarang (beep tes)")
+                        .clicked()
+                    {
+                        self.audio.play_beep(1.0);
+                        self.push_log("Bunyi manual (beep tes).");
+                    }
+                    if ui
+                        .add_sized([half_w, 28.0], theme::secondary_button("Stop Bel", tokens))
+                        .on_hover_text("Hentikan suara bel yang sedang berbunyi")
+                        .clicked()
+                    {
+                        self.audio.stop();
+                        self.push_log("Bel dihentikan manual.");
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                if ui
+                    .add_sized([w, 28.0], theme::secondary_button("Tes Peringatan", tokens))
+                    .on_hover_text("Tes tampilan popup peringatan desktop (tanpa suara)")
+                    .clicked()
+                {
+                    let next = self
+                        .schedule
+                        .next_alarms_with_special(1, &self.special_dates);
+                    if let Some((_, name, time)) = next.first() {
+                        let mins = self
+                            .schedule
+                            .alarms
+                            .iter()
+                            .find(|a| a.name == *name && a.time == *time)
+                            .map(|a| a.warning_minutes)
+                            .unwrap_or(self.schedule.warning_default_minutes);
+                        self.test_warning_popup(name, time, mins);
+                    } else {
+                        let mins = self.schedule.warning_default_minutes;
+                        self.test_warning_popup("Bel Sekolah", "07:30", mins);
+                    }
+                }
+
+                ui.add_space(6.0);
+
+                if ui
+                    .add_sized([w, 30.0], theme::emergency_button("Bel Darurat", tokens))
+                    .on_hover_text("Bunyikan sirene bel darurat dua nada")
+                    .clicked()
+                {
+                    self.audio.play_emergency_bell();
+                    self.status =
+                        "BEL DARURAT dibunyikan! Klik Stop Bel untuk menghentikan.".to_string();
+                    self.push_log("BEL DARURAT dibunyikan manual.");
+                }
+
+                ui.add_space(8.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    let toggle_label = match self.theme.mode {
+                        ThemeMode::Light => "Mode Gelap",
+                        ThemeMode::Dark => "Mode Terang",
+                    };
+                    if theme::text_action_button(ui, toggle_label, true, false, tokens)
+                        .on_hover_text("Ganti cepat mode Terang / Gelap")
+                        .clicked()
+                    {
+                        self.theme.mode = self.theme.mode.toggled();
+                        self.theme.apply(ctx);
+                        self.theme.save();
+                        let msg = format!(
+                            "Tema diubah ke {} ({}).",
+                            self.theme.palette.label(),
+                            self.theme.mode.label()
+                        );
+                        self.status = msg.clone();
+                        self.push_log(&msg);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::text_action_button(ui, "Keluar", true, false, tokens)
+                            .on_hover_text("Tutup aplikasi sepenuhnya")
+                            .clicked()
+                        {
+                            self.tray_quit = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            });
+    }
+
+    /// Halaman utama: `Jadwal Bel` (tabel Material 3 dengan pemisah kolom & tombol pil aksi).
+    fn draw_schedule_view(&mut self, ui: &mut egui::Ui, tokens: &PaletteTokens) {
+        let locked = self.pin_locked;
+        let lock_hint = "Pengaturan terkunci. Klik 'Buka Kunci (PIN)' di panel kiri.";
+        let now = Local::now();
+        let paused = self.is_paused_today();
+        let next_three = self
+            .schedule
+            .next_alarms_with_special(3, &self.special_dates);
+        let today_special = self
+            .special_dates
+            .find_for_date(now.date_naive())
+            .map(|e| e.summary());
+
+        // --- Header halaman ---
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new("Jadwal Bel")
+                        .size(20.0)
+                        .strong()
+                        .color(tokens.on_surface),
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if paused {
+                        theme::status_chip(
+                            ui,
+                            "Jeda hari ini aktif",
+                            tokens.warning_container,
+                            tokens.on_warning_container,
+                        );
+                        if theme::text_action_button(ui, "Hentikan Jeda", true, false, tokens)
+                            .clicked()
+                        {
+                            self.cancel_pause_today();
+                        }
+                    } else {
+                        if let Some(ref sp) = today_special {
+                            theme::status_chip(
+                                ui,
+                                &format!("Khusus: {sp}"),
+                                tokens.warning_container,
+                                tokens.on_warning_container,
+                            );
+                        }
+                        if let Some((when, name, time)) = next_three.first() {
+                            let secs = (*when - now).num_seconds().max(0);
+                            let cd = format_countdown(secs);
+                            let cd_color = if secs <= 300 {
+                                tokens.warning
+                            } else {
+                                tokens.primary
+                            };
+                            ui.label(
+                                RichText::new("Berikutnya:")
+                                    .size(12.5)
+                                    .color(tokens.on_surface_variant),
+                            );
+                            ui.label(
+                                RichText::new(name)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(tokens.on_surface),
+                            );
+                            ui.label(
+                                RichText::new(time)
+                                    .monospace()
+                                    .strong()
+                                    .size(12.5)
+                                    .color(cd_color),
+                            );
+                            ui.label(
+                                RichText::new(format!("(dalam {cd})"))
+                                    .size(12.5)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Tidak ada jadwal bel aktif berikutnya.")
+                                    .size(12.5)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        }
+                    }
+                });
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !locked,
+                        theme::filled_button("+ Tambah Alarm", tokens)
+                            .min_size(Vec2::new(0.0, 32.0)),
+                    )
+                    .on_disabled_hover_text(lock_hint)
+                    .clicked()
+                {
+                    self.start_new();
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- Baris kontrol terpadu: Cari + Template cepat + hitungan aktif ---
+        let total_alarms = self.schedule.alarms.len();
+        let active_alarms = self.schedule.alarms.iter().filter(|a| a.enabled).count();
+        let filtered_alarms: Vec<Alarm> = self
+            .schedule
+            .alarms
+            .iter()
+            .filter(|a| alarm_matches_query(a, &self.search_query))
+            .cloned()
+            .collect();
+        let shown_alarms = filtered_alarms.len();
+
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .hint_text("Cari nama, jam, atau hari...")
+                    .desired_width(210.0),
+            );
+            if !self.search_query.is_empty()
+                && ui
+                    .add(theme::row_pill_button("Reset", false, false, tokens))
+                    .clicked()
+            {
+                self.search_query.clear();
+            }
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Template")
+                    .size(12.5)
+                    .color(tokens.on_surface_variant),
+            );
+            let selected_name = TEMPLATE_PRESETS
+                .get(self.selected_template)
+                .map(|&(_, name)| name)
+                .unwrap_or("Normal");
+            egui::ComboBox::from_id_salt("template_combo")
+                .width(126.0)
+                .selected_text(selected_name)
+                .show_ui(ui, |ui| {
+                    for (idx, &(_, name)) in TEMPLATE_PRESETS.iter().enumerate() {
+                        ui.selectable_value(&mut self.selected_template, idx, name);
+                    }
+                });
+            if ui
+                .add_enabled(!locked, theme::secondary_button("Terapkan", tokens))
+                .on_disabled_hover_text(lock_hint)
+                .clicked()
+            {
+                self.apply_selected_template();
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let count_text = if self.search_query.is_empty() {
+                    format!("{active_alarms}/{total_alarms} aktif")
+                } else {
+                    format!("{shown_alarms} dari {total_alarms} alarm")
+                };
+                ui.label(
+                    RichText::new(count_text)
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+                if !self.status.is_empty() {
+                    let st_color = if is_error_status(&self.status) {
+                        tokens.error
+                    } else {
+                        tokens.on_surface_variant
+                    };
+                    let short_status = truncate_chars(&self.status, 34);
+                    ui.label(RichText::new(short_status).size(12.0).color(st_color))
+                        .on_hover_text(&self.status);
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- Banner Peringatan Sistem (jam bentrok / file suara hilang / output audio) ---
+        // Tampil langsung di atas tabel agar langsung terlihat tanpa perlu scroll.
+        let mut active_warnings: Vec<String> = Vec::new();
+        if !self.audio.has_output() {
+            active_warnings.push(
+                "Tidak ada output audio terdeteksi. Cek speaker atau volume Windows.".to_string(),
+            );
+        }
+        active_warnings.extend(self.system_warnings.iter().cloned());
+
+        if !active_warnings.is_empty() {
+            let banner_bg = if tokens.dark_mode {
+                Color32::from_rgba_unmultiplied(242, 139, 130, 24)
+            } else {
+                Color32::from_rgba_unmultiplied(179, 38, 30, 16)
+            };
+            Frame::new()
+                .fill(banner_bg)
+                .stroke(Stroke::new(1.0_f32, tokens.error))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let max_show = 2usize;
+                        for (idx, warn) in active_warnings.iter().take(max_show).enumerate() {
+                            ui.horizontal(|ui| {
+                                if idx == 0 {
+                                    theme::status_chip(
+                                        ui,
+                                        "Peringatan",
+                                        tokens.emergency_bg,
+                                        tokens.on_emergency,
+                                    );
+                                }
+                                ui.label(
+                                    RichText::new(warn)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(tokens.error),
+                                );
+                            });
+                        }
+                        if active_warnings.len() > max_show {
+                            ui.label(
+                                RichText::new(format!(
+                                    "+{} peringatan lainnya (lihat panel Riwayat di bawah).",
+                                    active_warnings.len() - max_show
+                                ))
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                            );
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
+
+        // --- Kartu Tabel Material 3 (kolom sejajar presisi + pemisah vertikal + tombol pil aksi) ---
+        let card_h = 148.0;
+        let table_body_max_h = (ui.available_height() - card_h - 54.0).max(165.0);
+
+        let mut to_delete: Option<u32> = None;
+        let mut to_edit: Option<u32> = None;
+        let mut to_clone: Option<u32> = None;
+        let mut to_test: Option<u32> = None;
+        let mut toggled: Vec<(u32, bool)> = Vec::new();
+
+        Frame::new()
+            .fill(tokens.surface_container_low)
+            .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let full_w = ui.available_width();
+                let scroll_gutter = 10.0;
+                let row_w = (full_w - scroll_gutter).max(620.0);
+
+                // Aritmetika lebar kolom eksak (terkunci ke pixel pada header & setiap baris).
+                let col_aktif = 46.0;
+                let col_jam = 74.0;
+                let col_hari = 114.0;
+                let col_suara = 128.0;
+                let col_ingat = 64.0;
+                let col_aksi = 198.0;
+                let col_nama = (row_w
+                    - col_aktif
+                    - col_jam
+                    - col_hari
+                    - col_suara
+                    - col_ingat
+                    - col_aksi)
+                    .max(110.0);
+
+                // Baris Header Tetap (background tonal lembut + pemisah kolom vertikal 1px)
+                let hdr_h = 34.0;
+                Frame::new()
+                    .fill(tokens.surface_container)
+                    .corner_radius(CornerRadius {
+                        nw: 10,
+                        ne: 10,
+                        sw: 0,
+                        se: 0,
+                    })
+                    .inner_margin(Margin::same(0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let hdr = |ui: &mut egui::Ui, label: &str| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(tokens.on_surface_variant),
+                                );
+                            };
+                            table_cell(ui, col_aktif, hdr_h, Align::Center, true, tokens, |ui| {
+                                hdr(ui, "Aktif");
+                            });
+                            table_cell(ui, col_jam, hdr_h, Align::Max, true, tokens, |ui| {
+                                hdr(ui, "Jam");
+                            });
+                            table_cell(ui, col_hari, hdr_h, Align::Min, true, tokens, |ui| {
+                                hdr(ui, "Hari");
+                            });
+                            table_cell(ui, col_nama, hdr_h, Align::Min, true, tokens, |ui| {
+                                hdr(ui, "Nama");
+                            });
+                            table_cell(ui, col_suara, hdr_h, Align::Min, true, tokens, |ui| {
+                                hdr(ui, "Suara");
+                            });
+                            table_cell(ui, col_ingat, hdr_h, Align::Max, true, tokens, |ui| {
+                                hdr(ui, "Ingat");
+                            });
+                            table_cell(ui, col_aksi, hdr_h, Align::Center, false, tokens, |ui| {
+                                hdr(ui, "Aksi");
+                            });
+                            ui.add_space(scroll_gutter);
+                        });
+                    });
+                theme::paint_hairline(ui, tokens.outline_variant);
+
+                if filtered_alarms.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(36.0);
+                        if total_alarms == 0 {
+                            ui.label(
+                                RichText::new("Belum ada jadwal bel tersimpan.")
+                                    .strong()
+                                    .color(tokens.on_surface),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Klik '+ Tambah Alarm' atau terapkan template jadwal di atas.",
+                                )
+                                .size(12.5)
+                                .color(tokens.on_surface_variant),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .add_enabled(
+                                    !locked,
+                                    theme::filled_button("+ Tambah Alarm", tokens),
+                                )
+                                .clicked()
+                            {
+                                self.start_new();
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Tidak ada alarm yang cocok dengan '{}'.",
+                                    self.search_query.trim()
+                                ))
+                                .strong()
+                                .color(tokens.on_surface),
+                            );
+                            ui.label(
+                                RichText::new("Coba kata kunci lain atau bersihkan filter.")
+                                    .size(12.5)
+                                    .color(tokens.on_surface_variant),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .add(theme::secondary_button("Reset Pencarian", tokens))
+                                .clicked()
+                            {
+                                self.search_query.clear();
+                            }
+                        }
+                        ui.add_space(36.0);
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("alarms_scroll")
+                        .max_height(table_body_max_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let total_rows = filtered_alarms.len();
+                            let row_h = 36.0;
+
+                            for (idx, alarm) in filtered_alarms.iter().enumerate() {
+                                let primary_ink = if alarm.enabled {
+                                    tokens.on_surface
+                                } else {
+                                    tokens.on_surface_variant
+                                };
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+
+                                    // 1. Aktif (checkbox kotak membulat)
+                                    table_cell(
+                                        ui,
+                                        col_aktif,
+                                        row_h,
+                                        Align::Center,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            let mut enabled = alarm.enabled;
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    egui::Checkbox::without_text(&mut enabled),
+                                                )
+                                                .on_disabled_hover_text(lock_hint)
+                                                .changed()
+                                            {
+                                                toggled.push((alarm.id, enabled));
+                                            }
+                                        },
+                                    );
+
+                                    // 2. Jam (monospace rata kanan, sorot merah jika bentrok)
+                                    let is_conflict = self.conflict_alarm_ids.contains(&alarm.id);
+                                    table_cell(
+                                        ui,
+                                        col_jam,
+                                        row_h,
+                                        Align::Max,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            let jam_color = if is_conflict {
+                                                tokens.error
+                                            } else {
+                                                primary_ink
+                                            };
+                                            let jam_text = if is_conflict {
+                                                format!("! {}", alarm.time)
+                                            } else {
+                                                alarm.time.clone()
+                                            };
+                                            let r = ui.label(
+                                                RichText::new(jam_text)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(13.0)
+                                                    .color(jam_color),
+                                            );
+                                            if is_conflict {
+                                                r.on_hover_text(
+                                                    "Jadwal bentrok dengan alarm aktif lain di jam & hari yang sama.",
+                                                );
+                                            }
+                                        },
+                                    );
+
+                                    // 3. Hari
+                                    table_cell(
+                                        ui,
+                                        col_hari,
+                                        row_h,
+                                        Align::Min,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            let lbl = alarm.days.label();
+                                            let shown = truncate_chars(&lbl, 15);
+                                            let r = ui.label(
+                                                RichText::new(shown)
+                                                    .size(12.5)
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                            if lbl.chars().count() > 15 {
+                                                r.on_hover_text(lbl);
+                                            }
+                                        },
+                                    );
+
+                                    // 4. Nama (identitas utama)
+                                    table_cell(
+                                        ui,
+                                        col_nama,
+                                        row_h,
+                                        Align::Min,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            let max_c =
+                                                ((col_nama - 18.0) / 7.2).max(12.0) as usize;
+                                            let shown = truncate_chars(&alarm.name, max_c);
+                                            let r = ui.label(
+                                                RichText::new(shown)
+                                                    .size(13.0)
+                                                    .color(primary_ink),
+                                            );
+                                            if alarm.name.chars().count() > max_c {
+                                                r.on_hover_text(&alarm.name);
+                                            }
+                                        },
+                                    );
+
+                                    // 5. Suara
+                                    table_cell(
+                                        ui,
+                                        col_suara,
+                                        row_h,
+                                        Align::Min,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            if alarm.sound.is_empty() {
+                                                ui.label(
+                                                    RichText::new("Beep bawaan")
+                                                        .size(12.0)
+                                                        .color(tokens.on_surface_variant),
+                                                );
+                                            } else {
+                                                let short = short_sound_label(&alarm.sound, 15);
+                                                if self.missing_sound_ids.contains(&alarm.id) {
+                                                    ui.label(
+                                                        RichText::new(format!("{short} (hilang)"))
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(tokens.error),
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "File suara hilang (fallback beep): {}",
+                                                        alarm.sound
+                                                    ));
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new(short)
+                                                            .size(12.0)
+                                                            .color(tokens.on_surface_variant),
+                                                    )
+                                                    .on_hover_text(&alarm.sound);
+                                                }
+                                            }
+                                        },
+                                    );
+
+                                    // 6. Ingat (peringatan sebelum bel, rata kanan)
+                                    table_cell(
+                                        ui,
+                                        col_ingat,
+                                        row_h,
+                                        Align::Max,
+                                        true,
+                                        tokens,
+                                        |ui| {
+                                            let warn_str = if alarm.warning_minutes == 0 {
+                                                "-".to_string()
+                                            } else {
+                                                format!("{} mnt", alarm.warning_minutes)
+                                            };
+                                            ui.label(
+                                                RichText::new(warn_str)
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                        },
+                                    );
+
+                                    // 7. Aksi (tombol pil/chip Material 3 dengan outline rapi)
+                                    table_cell(
+                                        ui,
+                                        col_aksi,
+                                        row_h,
+                                        Align::Min,
+                                        false,
+                                        tokens,
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.spacing_mut().button_padding = Vec2::new(7.0, 2.0);
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    theme::row_pill_button(
+                                                        "Edit", false, false, tokens,
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                to_edit = Some(alarm.id);
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    theme::row_pill_button(
+                                                        "Clone", false, false, tokens,
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                to_clone = Some(alarm.id);
+                                            }
+                                            if ui
+                                                .add(theme::row_pill_button(
+                                                    "Tes", false, true, tokens,
+                                                ))
+                                                .clicked()
+                                            {
+                                                to_test = Some(alarm.id);
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    theme::row_pill_button(
+                                                        "Hapus", true, false, tokens,
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                to_delete = Some(alarm.id);
+                                            }
+                                        },
+                                    );
+                                });
+
+                                if idx + 1 < total_rows {
+                                    theme::paint_hairline(ui, tokens.row_rule);
+                                }
+                            }
+                        });
+                }
+            });
+
+        // Terapkan mutasi tabel setelah loop
+        let had_toggle = !toggled.is_empty();
+        for (id, enabled) in toggled {
+            if let Some(a) = self.schedule.alarms.iter_mut().find(|a| a.id == id) {
+                a.enabled = enabled;
+            }
+            self.schedule.save();
+        }
+        if had_toggle {
+            self.refresh_system_warnings();
+        }
+        if let Some(id) = to_edit {
+            self.start_edit(id);
+        }
+        if let Some(id) = to_clone {
+            self.clone_alarm(id);
+        }
+        if let Some(id) = to_delete {
+            if let Some(a) = self.schedule.alarms.iter().find(|a| a.id == id) {
+                self.pending_delete = Some(PendingDelete::Alarm {
+                    id: a.id,
+                    name: a.name.clone(),
+                    time: a.time.clone(),
+                });
+            }
+        }
+        if let Some(id) = to_test {
+            if let Some(a) = self.schedule.alarms.iter().find(|a| a.id == id).cloned() {
+                if self.audio.play_file(&a.sound, a.volume).is_err() {
+                    self.audio.play_beep(a.volume);
+                    self.push_log(&format!(
+                        "Tes '{}': file suara belum ada, pakai beep.",
+                        a.name
+                    ));
+                }
+            }
+        }
+
+        ui.add_space(10.0);
+
+        // --- Strip Bawah 2 Kolom Sejajar (seluruh 3 Bel Berikutnya tampil penuh) ---
+        ui.columns(2, |cols| {
+            theme::tonal_card_frame(tokens, 10).show(&mut cols[0], |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(card_h - 24.0);
+                ui.set_max_height(card_h - 24.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("3 Bel Berikutnya")
+                            .size(14.0)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Jadwal aktif")
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("next_three_scroll")
+                    .max_height(card_h - 48.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        if next_three.is_empty() {
+                            ui.label(
+                                RichText::new("Tidak ada bel aktif yang terjadwal berikutnya.")
+                                    .size(12.0)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        } else {
+                            for (when, name, _) in &next_three {
+                                ui.horizontal(|ui| {
+                                    theme::status_chip(
+                                        ui,
+                                        &when.format("%H:%M").to_string(),
+                                        tokens.primary_container,
+                                        tokens.on_primary_container,
+                                    );
+                                    ui.label(
+                                        RichText::new(name)
+                                            .size(12.5)
+                                            .strong()
+                                            .color(tokens.on_surface),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(when.format("%d/%m/%Y").to_string())
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(tokens.on_surface_variant),
+                                        );
+                                    });
+                                });
+                            }
+                        }
+                    });
+            });
+
+            theme::card_frame(tokens).show(&mut cols[1], |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(card_h - 24.0);
+                ui.set_max_height(card_h - 24.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Riwayat")
+                            .size(14.0)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} catatan", self.log_lines.len()))
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+
+                if self.log_lines.is_empty() {
+                    ui.label(
+                        RichText::new("Belum ada aktivitas tercatat pada sesi ini.")
+                            .size(12.0)
+                            .color(tokens.on_surface_variant),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("history_scroll")
+                        .max_height(card_h - 48.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            for line in self.log_lines.iter().rev().take(20) {
+                                ui.label(
+                                    RichText::new(line)
+                                        .size(11.5)
+                                        .color(tokens.on_surface_variant),
+                                );
+                            }
+                        });
+                }
+            });
+        });
+    }
+
+    /// Halaman 2: `Jam Besar` (tampilan jarak jauh + tombol Mode Fokus).
+    fn draw_dashboard_view(&mut self, ui: &mut egui::Ui, tokens: &PaletteTokens) {
+        let now = Local::now();
+        let next = self
+            .schedule
+            .next_alarms_with_special(3, &self.special_dates);
+        let paused = self.is_paused_today();
+        let today_special = self
+            .special_dates
+            .find_for_date(now.date_naive())
+            .map(|e| e.summary());
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Jam Besar")
+                    .size(16.0)
+                    .strong()
+                    .color(tokens.on_surface_variant),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let focus_lbl = if self.dashboard_focus_mode {
+                    "Tampilkan Menu"
+                } else {
+                    "Mode Fokus"
+                };
+                if ui
+                    .add(theme::secondary_button(focus_lbl, tokens))
+                    .clicked()
+                {
+                    self.dashboard_focus_mode = !self.dashboard_focus_mode;
+                }
+                if self.dashboard_focus_mode {
+                    if ui
+                        .add(theme::emergency_button("Bel Darurat", tokens))
+                        .clicked()
+                    {
+                        self.audio.play_emergency_bell();
+                        self.push_log("BEL DARURAT dibunyikan manual.");
+                    }
+                    if ui.add(theme::secondary_button("Stop Bel", tokens)).clicked() {
+                        self.audio.stop();
+                        self.push_log("Bel dihentikan manual.");
+                    }
+                }
+            });
+        });
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(26.0);
+            ui.label(
+                RichText::new(format_tanggal_id(&now))
+                    .size(20.0)
+                    .color(tokens.on_surface_variant),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(now.format("%H:%M:%S").to_string())
+                    .monospace()
+                    .strong()
+                    .size(86.0)
+                    .color(tokens.on_surface),
+            );
+
+            if paused {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 280.0).max(0.0) / 2.0);
+                    theme::status_chip(
+                        ui,
+                        "Jeda hari ini aktif",
+                        tokens.warning_container,
+                        tokens.on_warning_container,
+                    );
+                    if ui
+                        .add(theme::warning_button("Hentikan Jeda", tokens))
+                        .clicked()
+                    {
+                        self.cancel_pause_today();
+                    }
+                });
+            } else if let Some(summary) = today_special {
+                ui.add_space(6.0);
+                theme::status_chip(
+                    ui,
+                    &format!("Tanggal Khusus Hari Ini: {summary}"),
+                    tokens.warning_container,
+                    tokens.on_warning_container,
+                );
+            }
+
+            ui.add_space(22.0);
+
+            theme::tonal_card_frame(tokens, 12)
+                .inner_margin(Margin::symmetric(28, 20))
+                .show(ui, |ui| {
+                    ui.set_min_width(460.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Bel Berikutnya")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface_variant),
+                        );
+                        ui.add_space(6.0);
+                        if paused {
+                            ui.label(
+                                RichText::new("Bel otomatis dijeda sampai besok pagi.")
+                                    .size(19.0)
+                                    .color(tokens.on_surface),
+                            );
+                        } else if let Some((when, name, time)) = next.first() {
+                            let secs = (*when - now).num_seconds().max(0);
+                            let countdown = format_countdown(secs);
+                            ui.label(
+                                RichText::new(format!("{name}  |  {time}"))
+                                    .strong()
+                                    .size(26.0)
+                                    .color(tokens.on_surface),
+                            );
+                            ui.add_space(6.0);
+                            let cd_color = if secs <= 300 {
+                                tokens.warning
+                            } else {
+                                tokens.primary
+                            };
+                            ui.label(
+                                RichText::new(format!("Dalam {countdown}"))
+                                    .monospace()
+                                    .strong()
+                                    .size(26.0)
+                                    .color(cd_color),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    format_tanggal_id(when),
+                                    when.format("%H:%M")
+                                ))
+                                .size(13.0)
+                                .color(tokens.on_surface_variant),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Tidak ada jadwal bel aktif.")
+                                    .size(18.0)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        }
+                    });
+                });
+
+            if !paused && next.len() > 1 {
+                ui.add_space(18.0);
+                ui.label(
+                    RichText::new("Jadwal berikutnya")
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(4.0);
+                for (when, name, _) in next.iter().skip(1) {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  |  {}",
+                            when.format("%d/%m/%Y %H:%M"),
+                            name
+                        ))
+                        .size(14.5)
+                        .color(tokens.on_surface),
+                    );
+                }
+            }
+
+            if !self.audio.has_output() || !self.system_warnings.is_empty() {
+                ui.add_space(16.0);
+                if !self.audio.has_output() {
+                    ui.label(
+                        RichText::new(
+                            "Peringatan: Tidak ada output audio terdeteksi. Cek speaker / volume Windows.",
+                        )
+                        .strong()
+                        .color(tokens.error),
+                    );
+                }
+                for warn in &self.system_warnings {
+                    ui.label(
+                        RichText::new(format!("Peringatan: {warn}"))
+                            .strong()
+                            .color(tokens.error),
+                    );
+                }
+            }
+        });
+    }
+
+    /// Halaman 3: `Tanggal Khusus` dengan format tanggal Indonesia (`DD-MM-YYYY`).
+    fn draw_special_dates_view(&mut self, ui: &mut egui::Ui, tokens: &PaletteTokens) {
+        let locked = self.pin_locked;
+        let lock_hint = "Pengaturan terkunci. Buka kunci dengan PIN di panel kiri.";
+
+        ui.label(
+            RichText::new("Tanggal Khusus")
+                .size(20.0)
+                .strong()
+                .color(tokens.on_surface),
+        );
+        ui.label(
+            RichText::new(
+                "Ganti atau matikan bel pada tanggal tertentu tanpa mengubah jadwal rutin harian.",
+            )
+            .size(13.0)
+            .color(tokens.on_surface_variant),
+        );
+        ui.add_space(14.0);
+
+        let total_w = ui.available_width();
+        let gap = 16.0;
+        let left_w = ((total_w - gap) * 0.46).max(290.0);
+        let right_w = (total_w - gap - left_w).max(290.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+
+            // Kolom kiri: Formulir Atur Tanggal Khusus (format Indonesia)
+            ui.vertical(|ui| {
+                ui.set_min_width(left_w);
+                ui.set_max_width(left_w);
+                theme::card_frame(tokens)
+                    .inner_margin(Margin::same(16))
+                    .show(ui, |ui| {
+                        let inner = left_w - 32.0;
+                        ui.set_min_width(inner);
+                        ui.set_max_width(inner);
+
+                        ui.label(
+                            RichText::new("Atur Tanggal")
+                                .size(15.0)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(10.0);
+
+                        ui.label(
+                            RichText::new("Tanggal (DD-MM-YYYY)")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.special_date_input)
+                                    .hint_text("28-11-2026")
+                                    .desired_width(140.0),
+                            );
+                            if ui
+                                .add(theme::row_pill_button("Hari ini", false, false, tokens))
+                                .clicked()
+                            {
+                                self.special_date_input =
+                                    Local::now().format("%d-%m-%Y").to_string();
+                            }
+                            if ui
+                                .add(theme::row_pill_button("Besok", false, false, tokens))
+                                .clicked()
+                            {
+                                let tomorrow = Local::now().date_naive() + Duration::days(1);
+                                self.special_date_input = tomorrow.format("%d-%m-%Y").to_string();
+                            }
+                        });
+
+                        // Pratinjau tanggal bahasa Indonesia langsung
+                        ui.add_space(4.0);
+                        match parse_special_date_input(&self.special_date_input) {
+                            Some(d) => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Terbaca: {}",
+                                        format_naive_date_id(d)
+                                    ))
+                                    .size(12.0)
+                                    .color(tokens.primary),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(
+                                        "Format Indonesia: DD-MM-YYYY, contoh 25-12-2026.",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.error),
+                                );
+                            }
+                        }
+
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Aturan bel")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.special_mode_input,
+                                SpecialDateMode::Off,
+                                "Libur (bel mati)",
+                            );
+                            ui.radio_value(
+                                &mut self.special_mode_input,
+                                SpecialDateMode::Template,
+                                "Pakai Template",
+                            );
+                        });
+
+                        if self.special_mode_input == SpecialDateMode::Template {
+                            ui.add_space(6.0);
+                            let tpl_name = TEMPLATE_PRESETS
+                                .get(self.special_template_input)
+                                .map(|&(_, n)| n)
+                                .unwrap_or("Ujian");
+                            egui::ComboBox::from_id_salt("special_tpl_combo")
+                                .width(190.0)
+                                .selected_text(tpl_name)
+                                .show_ui(ui, |ui| {
+                                    for (idx, &(_, name)) in TEMPLATE_PRESETS.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut self.special_template_input,
+                                            idx,
+                                            name,
+                                        );
+                                    }
+                                });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Catatan (opsional)")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.special_note_input)
+                                .hint_text("Contoh: Libur Semester / Ujian")
+                                .desired_width(inner),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !locked,
+                                    theme::filled_button("Simpan Tanggal", tokens)
+                                        .min_size(Vec2::new(136.0, 32.0)),
+                                )
+                                .on_disabled_hover_text(lock_hint)
+                                .clicked()
+                            {
+                                self.save_special_date();
+                            }
+                        });
+
+                        if !self.status.is_empty() {
+                            ui.add_space(8.0);
+                            let col = if is_error_status(&self.status) {
+                                tokens.error
+                            } else {
+                                tokens.on_surface_variant
+                            };
+                            ui.label(RichText::new(&self.status).size(12.0).color(col));
+                        }
+                    });
+            });
+
+            ui.add_space(gap);
+
+            // Kolom kanan: Daftar Tanggal Khusus tersimpan (format Indonesia)
+            ui.vertical(|ui| {
+                ui.set_min_width(right_w);
+                ui.set_max_width(right_w);
+                theme::card_frame(tokens)
+                    .inner_margin(Margin::same(16))
+                    .show(ui, |ui| {
+                        let inner = right_w - 32.0;
+                        ui.set_min_width(inner);
+                        ui.set_max_width(inner);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Daftar Tanggal Khusus")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(tokens.on_surface),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} tanggal",
+                                        self.special_dates.entries.len()
+                                    ))
+                                    .size(12.0)
+                                    .color(tokens.on_surface_variant),
+                                );
+                            });
+                        });
+                        ui.add_space(8.0);
+                        theme::paint_hairline(ui, tokens.outline_variant);
+                        ui.add_space(8.0);
+
+                        if self.special_dates.entries.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Belum ada tanggal khusus yang diatur.")
+                                    .color(tokens.on_surface),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Isi tanggal (DD-MM-YYYY) di sebelah kiri lalu klik 'Simpan Tanggal'.",
+                                )
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                            );
+                        } else {
+                            let entries = self.special_dates.entries.clone();
+                            let mut to_remove: Option<String> = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("special_dates_scroll")
+                                .show(ui, |ui| {
+                                    for (idx, entry) in entries.iter().enumerate() {
+                                        let (chip_date, full_id) =
+                                            match NaiveDate::parse_from_str(&entry.date, "%Y-%m-%d")
+                                            {
+                                                Ok(d) => (
+                                                    d.format("%d/%m/%Y").to_string(),
+                                                    format_naive_date_ringkas_id(d),
+                                                ),
+                                                Err(_) => (entry.date.clone(), String::new()),
+                                            };
+                                        ui.horizontal(|ui| {
+                                            ui.set_min_height(36.0);
+                                            theme::status_chip(
+                                                ui,
+                                                &chip_date,
+                                                tokens.primary_container,
+                                                tokens.on_primary_container,
+                                            );
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 0.0;
+                                                ui.label(
+                                                    RichText::new(entry.summary())
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(tokens.on_surface),
+                                                );
+                                                if !full_id.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&full_id)
+                                                            .size(11.5)
+                                                            .color(tokens.on_surface_variant),
+                                                    );
+                                                }
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            !locked,
+                                                            theme::row_pill_button(
+                                                                "Hapus", true, false, tokens,
+                                                            ),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        to_remove = Some(entry.date.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if idx + 1 < entries.len() {
+                                            ui.add_space(4.0);
+                                            theme::paint_hairline(ui, tokens.row_rule);
+                                            ui.add_space(4.0);
+                                        }
+                                    }
+                                });
+                            if let Some(date) = to_remove {
+                                if let Some(entry) =
+                                    self.special_dates.entries.iter().find(|e| e.date == date)
+                                {
+                                    let display = NaiveDate::parse_from_str(&entry.date, "%Y-%m-%d")
+                                        .map(format_naive_date_id)
+                                        .unwrap_or_else(|_| entry.date.clone());
+                                    self.pending_delete = Some(PendingDelete::SpecialDate {
+                                        date_iso: entry.date.clone(),
+                                        display,
+                                        summary: entry.summary(),
+                                    });
+                                }
+                            }
+                        }
+                    });
+            });
+        });
+    }
+
+    /// Halaman 4: `Pengaturan` dengan 4 kartu Material 2 kolom sejajar presisi.
+    fn draw_settings_view(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        tokens: &PaletteTokens,
+    ) {
+        let locked = self.pin_locked;
+        let lock_hint = "Pengaturan terkunci. Buka kunci dengan PIN terlebih dulu.";
+
+        ui.label(
+            RichText::new("Pengaturan")
+                .size(20.0)
+                .strong()
+                .color(tokens.on_surface),
+        );
+        ui.label(
+            RichText::new(
+                "Tema Material Design 3, preset template jadwal, cadangan data, dan keamanan PIN.",
+            )
+            .size(13.0)
+            .color(tokens.on_surface_variant),
+        );
+        ui.add_space(12.0);
+
+        let mut theme_changed = false;
+        let mut font_changed = false;
+        let content_w = (ui.available_width() - 14.0).max(520.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(content_w);
+                ui.set_max_width(content_w);
+
+                // --- Bagian 1: Tampilan & Tema ---
+                let active_theme_summary = format!(
+                    "Aktif: {} ({}) · {}",
+                    self.theme.palette.label(),
+                    self.theme.mode.label(),
+                    self.theme.font.label()
+                );
+                settings_section(
+                    ui,
+                    content_w,
+                    tokens,
+                    "Tampilan & Tema",
+                    "Pilih mode terang/gelap, jenis font, serta palet warna Material Design 3.",
+                    Some(&active_theme_summary),
+                    |ui, inner_w| {
+                        ui.label(
+                            RichText::new("Mode tampilan")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        let half = (inner_w - 8.0) / 2.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                                let selected = self.theme.mode == mode;
+                                let btn = if selected {
+                                    theme::tonal_button(mode.label(), tokens)
+                                        .stroke(Stroke::new(1.5_f32, tokens.primary))
+                                } else {
+                                    theme::secondary_button(mode.label(), tokens)
+                                };
+                                if ui.add_sized([half, 32.0], btn).clicked() && !selected {
+                                    self.theme.mode = mode;
+                                    theme_changed = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new("Jenis font")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        let font_gap = 6.0;
+                        let font_w = (inner_w - font_gap * 3.0) / 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = font_gap;
+                            for font in ThemeFont::ALL {
+                                let selected = self.theme.font == font;
+                                if theme::filter_chip(ui, font.label(), font_w, selected, true, tokens)
+                                    .clicked()
+                                    && !selected
+                                {
+                                    self.theme.font = font;
+                                    font_changed = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new("Palet warna")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+
+                        for palette in ThemePalette::ALL {
+                            let preview = theme::tokens_for(palette, self.theme.mode);
+                            let selected = self.theme.palette == palette;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(inner_w, 34.0),
+                                egui::Sense::click(),
+                            );
+                            let hovered = resp.hovered();
+                            let focused = resp.has_focus();
+
+                            let row_bg = if selected {
+                                tokens.primary_container
+                            } else if hovered {
+                                tokens.surface_container_high
+                            } else {
+                                tokens.surface_container_low
+                            };
+                            let row_border = if focused {
+                                Stroke::new(2.0_f32, tokens.focus_ring)
+                            } else if selected {
+                                Stroke::new(1.5_f32, tokens.primary)
+                            } else {
+                                Stroke::new(1.0_f32, tokens.outline_variant)
+                            };
+                            let label_fg = if selected {
+                                tokens.on_primary_container
+                            } else {
+                                tokens.on_surface
+                            };
+
+                            let painter = ui.painter();
+                            painter.rect(
+                                rect,
+                                CornerRadius::same(8),
+                                row_bg,
+                                row_border,
+                                egui::StrokeKind::Inside,
+                            );
+
+                            let cy = rect.center().y;
+                            for (center, fill) in [
+                                Pos2::new(rect.left() + 18.0, cy),
+                                Pos2::new(rect.left() + 32.0, cy),
+                                Pos2::new(rect.left() + 46.0, cy),
+                            ]
+                            .into_iter()
+                            .zip([preview.primary, preview.primary_container, preview.bg])
+                            {
+                                painter.circle(
+                                    center,
+                                    6.0,
+                                    fill,
+                                    Stroke::new(1.0_f32, preview.outline),
+                                );
+                            }
+
+                            painter.text(
+                                Pos2::new(rect.left() + 62.0, cy),
+                                egui::Align2::LEFT_CENTER,
+                                palette.label(),
+                                egui::FontId::proportional(13.0),
+                                label_fg,
+                            );
+
+                            if selected {
+                                painter.text(
+                                    Pos2::new(rect.right() - 12.0, cy),
+                                    egui::Align2::RIGHT_CENTER,
+                                    "Aktif",
+                                    egui::FontId::proportional(11.5),
+                                    tokens.on_primary_container,
+                                );
+                            }
+
+                            if resp.clicked() && !selected {
+                                self.theme.palette = palette;
+                                theme_changed = true;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    },
+                );
+
+                ui.add_space(14.0);
+
+                // --- Bagian 2: Template Jadwal ---
+                settings_section(
+                    ui,
+                    content_w,
+                    tokens,
+                    "Template Jadwal",
+                    "Simpan susunan jadwal saat ini ke salah satu preset agar mudah diterapkan ulang dari halaman Jadwal Bel.",
+                    Some("Folder: data/templates/"),
+                    |ui, _inner_w| {
+                        let selected_name = TEMPLATE_PRESETS
+                            .get(self.selected_template)
+                            .map(|&(_, name)| name)
+                            .unwrap_or("Normal");
+                        ui.label(
+                            RichText::new("Preset tujuan")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            egui::ComboBox::from_id_salt("settings_template_combo")
+                                .width(160.0)
+                                .selected_text(selected_name)
+                                .show_ui(ui, |ui| {
+                                    for (idx, &(_, name)) in TEMPLATE_PRESETS.iter().enumerate() {
+                                        ui.selectable_value(&mut self.selected_template, idx, name);
+                                    }
+                                });
+                            if ui
+                                .add_enabled(
+                                    !locked,
+                                    theme::tonal_button("Simpan Jadwal ke Template", tokens)
+                                        .min_size(Vec2::new(0.0, 28.0)),
+                                )
+                                .on_disabled_hover_text(lock_hint)
+                                .clicked()
+                            {
+                                self.save_current_to_template();
+                            }
+                        });
+                    },
+                );
+
+                ui.add_space(14.0);
+
+                // --- Bagian 3: Cadangan & Sistem ---
+                settings_section(
+                    ui,
+                    content_w,
+                    tokens,
+                    "Cadangan & Sistem",
+                    "Ekspor/pulihkan file jadwal JSON dan atur startup Windows.",
+                    None,
+                    |ui, _inner_w| {
+                        ui.label(
+                            RichText::new("Cadangan file jadwal")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    theme::secondary_button("Backup Jadwal…", tokens)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                self.backup_schedule();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !locked,
+                                    theme::secondary_button("Restore Jadwal…", tokens)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .on_disabled_hover_text(lock_hint)
+                                .clicked()
+                            {
+                                self.restore_schedule();
+                            }
+                        });
+
+                        ui.add_space(12.0);
+                        theme::paint_hairline(ui, tokens.row_rule);
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(
+                                    RichText::new("Auto-start Windows")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tokens.on_surface),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Jalankan Bel Sekolah otomatis saat Windows menyala.",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.on_surface_variant),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                theme::material_switch(ui, &mut self.autostart, !locked, tokens)
+                                    .on_disabled_hover_text(lock_hint);
+                            });
+                        });
+                    },
+                );
+
+                ui.add_space(14.0);
+
+                // --- Bagian 4: Keamanan (Kunci PIN) ---
+                let pin_state = if !self.pin_config.is_set() {
+                    "Status: Belum diatur"
+                } else if self.pin_locked {
+                    "Status: Aktif (Terkunci)"
+                } else {
+                    "Status: Aktif (Terbuka)"
+                };
+                settings_section(
+                    ui,
+                    content_w,
+                    tokens,
+                    "Keamanan (Kunci PIN)",
+                    "Kunci ubah/hapus jadwal agar aman dari perubahan tidak sengaja. Bel otomatis dan Bel Darurat tetap berjalan.",
+                    Some(pin_state),
+                    |ui, _inner_w| {
+                        ui.horizontal(|ui| {
+                            if self.pin_config.is_set() {
+                                if self.pin_locked {
+                                    if ui
+                                        .add(
+                                            theme::warning_button("Buka Kunci (PIN)", tokens)
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_pin_dialog(false);
+                                    }
+                                } else {
+                                    if ui
+                                        .add(
+                                            theme::secondary_button("Kunci Sekarang", tokens)
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.pin_locked = true;
+                                        self.editing = false;
+                                        self.status = "Pengaturan dikunci dengan PIN.".to_string();
+                                        self.push_log("Pengaturan dikunci dengan PIN.");
+                                    }
+                                    if ui
+                                        .add(
+                                            theme::secondary_button("Ubah / Hapus PIN", tokens)
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_pin_dialog(true);
+                                    }
+                                }
+                            } else if ui
+                                .add(
+                                    theme::filled_button("Atur PIN", tokens)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                self.open_pin_dialog(true);
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Lupa PIN? Hapus file data/pin.json lalu buka ulang aplikasi.")
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                        );
+                    },
+                );
+                ui.add_space(16.0);
+            });
+
+        if font_changed {
+            theme::apply_fonts(ctx, self.theme.font);
+            self.theme.save();
+            let msg = format!("Jenis font diubah ke {}.", self.theme.font.label());
+            self.status = msg.clone();
+            self.push_log(&msg);
+        }
+        if theme_changed {
+            self.theme.apply(ctx);
+            self.theme.save();
+            let msg = format!(
+                "Tema diubah ke {} ({}).",
+                self.theme.palette.label(),
+                self.theme.mode.label()
+            );
+            self.status = msg.clone();
+            self.push_log(&msg);
+        }
+    }
+
+    /// Dialog Material Design 3 untuk Tambah / Edit Alarm (seluruh tepi kiri/kanan sejajar 444 px).
+    fn draw_editor_dialog(&mut self, ctx: &egui::Context, tokens: &PaletteTokens) {
+        let is_edit = self.edit_id.is_some();
+        let title = if is_edit {
+            "Edit Alarm"
+        } else {
+            "Tambah Alarm Baru"
+        };
+        let mut save = false;
+        let mut cancel = false;
+
+        let dialog_frame = Frame::new()
+            .fill(tokens.surface_container_low)
+            .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(22))
+            .shadow(ctx.style().visuals.window_shadow);
+
+        egui::Window::new("editor_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(Order::Foreground)
+            .frame(dialog_frame)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let w = 444.0;
+                ui.set_min_width(w);
+                ui.set_max_width(w);
+
+                // Header dialog Material 3
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new(title)
+                                .size(18.0)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Atur nama bel, waktu bunyi, hari aktif, audio, dan pengingat.",
+                            )
+                            .size(12.0)
+                            .color(tokens.on_surface_variant),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if ui
+                            .add_sized([28.0, 28.0], theme::row_pill_button("×", false, false, tokens))
+                            .on_hover_text("Tutup (Esc)")
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(12.0);
+
+                // 1. Nama Alarm (lebar penuh tepat `w`)
+                ui.label(
+                    RichText::new("Nama alarm")
+                        .size(12.5)
+                        .strong()
+                        .color(tokens.on_surface),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.edit_name)
+                        .hint_text("Contoh: MASUK, ISTIRAHAT, PULANG SEKOLAH")
+                        .margin(Margin::symmetric(10, 6))
+                        .desired_width(w),
+                );
+
+                ui.add_space(12.0);
+
+                // 2. Baris 2 kolom terkunci: Jam bunyi (kiri) + Peringatan stepper (kanan)
+                let col_gap = 16.0;
+                let left_col = 200.0;
+                let right_col = w - left_col - col_gap;
+
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+
+                    ui.vertical(|ui| {
+                        ui.set_min_width(left_col);
+                        ui.set_max_width(left_col);
+                        ui.label(
+                            RichText::new("Jam bunyi (HH:MM)")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let mut output = egui::TextEdit::singleline(&mut self.edit_time)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("07:30")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width(116.0)
+                                .show(ui);
+                            if output.response.changed() {
+                                let raw_had_colon = self.edit_time.contains(':');
+                                let formatted = format_time_input(&self.edit_time);
+                                if formatted != self.edit_time {
+                                    let now_has_colon = formatted.contains(':');
+                                    let new_len = formatted.chars().count();
+                                    self.edit_time = formatted;
+                                    if let Some(range) = output.state.cursor.char_range() {
+                                        let cur = range.primary.index;
+                                        let next_idx = if !raw_had_colon && now_has_colon && cur >= 2 {
+                                            (cur + 1).min(new_len)
+                                        } else {
+                                            cur.min(new_len)
+                                        };
+                                        output.state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(
+                                                egui::text::CCursor::new(next_idx),
+                                            ),
+                                        ));
+                                        output.state.store(ui.ctx(), output.response.id);
+                                    }
+                                }
+                            }
+                            ui.label(
+                                RichText::new("24 jam")
+                                    .size(11.5)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        });
+                    });
+
+                    ui.add_space(col_gap);
+
+                    ui.vertical(|ui| {
+                        ui.set_min_width(right_col);
+                        ui.set_max_width(right_col);
+                        ui.label(
+                            RichText::new("Peringatan sebelum bel")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if ui
+                                .add_sized([30.0, 29.0], theme::secondary_button("-", tokens))
+                                .clicked()
+                            {
+                                self.edit_warning = self.edit_warning.saturating_sub(1);
+                            }
+                            let warn_label = if self.edit_warning == 0 {
+                                "Mati".to_string()
+                            } else {
+                                format!("{} menit", self.edit_warning)
+                            };
+                            let val_w = right_col - 30.0 - 30.0 - 12.0;
+                            let (val_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(val_w, 29.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect(
+                                val_rect,
+                                CornerRadius::same(6),
+                                tokens.surface_container,
+                                Stroke::new(1.0_f32, tokens.outline_variant),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                val_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                warn_label,
+                                egui::FontId::monospace(12.5),
+                                tokens.on_surface,
+                            );
+                            if ui
+                                .add_sized([30.0, 29.0], theme::secondary_button("+", tokens))
+                                .clicked()
+                            {
+                                self.edit_warning = (self.edit_warning + 1).min(30);
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(14.0);
+
+                // 3. Hari aktif: 7 Material 3 Filter Chips rata penuh selebar `w`
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    ui.label(
+                        RichText::new("Hari aktif")
+                            .size(12.5)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let is_everyday = self.edit_days == [true; 7];
+                        let is_weekdays =
+                            self.edit_days == [true, true, true, true, true, false, false];
+                        if ui
+                            .add(theme::row_pill_button(
+                                "Sen-Jum",
+                                false,
+                                is_weekdays,
+                                tokens,
+                            ))
+                            .clicked()
+                        {
+                            self.edit_days = [true, true, true, true, true, false, false];
+                        }
+                        if ui
+                            .add(theme::row_pill_button(
+                                "Setiap hari",
+                                false,
+                                is_everyday,
+                                tokens,
+                            ))
+                            .clicked()
+                        {
+                            self.edit_days = [true; 7];
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let day_names = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+                let chip_gap = 6.0;
+                let chip_w = (w - chip_gap * 6.0) / 7.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = chip_gap;
+                    for (i, name) in day_names.iter().enumerate() {
+                        if theme::filter_chip(ui, name, chip_w, self.edit_days[i], true, tokens)
+                            .clicked()
+                        {
+                            self.edit_days[i] = !self.edit_days[i];
+                        }
+                    }
+                });
+
+                ui.add_space(14.0);
+
+                // 4. Sub-kartu tonal Audio & Volume (lebar luar tepat `w`)
+                let sub_pad = 14.0;
+                let sub_inner = w - sub_pad * 2.0;
+                theme::tonal_card_frame(tokens, 10)
+                    .inner_margin(Margin::same(sub_pad as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(sub_inner);
+                        ui.set_max_width(sub_inner);
+
+                        ui.label(
+                            RichText::new("File suara (MP3 / WAV)")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let pilih_w = 72.0;
+                            let reset_w = if self.edit_sound.is_empty() { 0.0 } else { 58.0 };
+                            let extra_gap = if self.edit_sound.is_empty() { 6.0 } else { 12.0 };
+                            let input_w = (sub_inner - pilih_w - reset_w - extra_gap).max(150.0);
+
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.edit_sound)
+                                    .hint_text("Kosong = pakai beep bawaan")
+                                    .margin(Margin::symmetric(8, 5))
+                                    .desired_width(input_w),
+                            );
+                            if ui
+                                .add_sized([pilih_w, 28.0], theme::tonal_button("Pilih…", tokens))
+                                .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Audio", &["mp3", "wav"])
+                                    .pick_file()
+                                {
+                                    self.edit_sound = path.to_string_lossy().to_string();
+                                }
+                            }
+                            if !self.edit_sound.is_empty()
+                                && ui
+                                    .add_sized(
+                                        [reset_w, 28.0],
+                                        theme::row_pill_button("Reset", true, false, tokens),
+                                    )
+                                    .clicked()
+                            {
+                                self.edit_sound.clear();
+                            }
+                        });
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.set_width(sub_inner);
+                            ui.label(
+                                RichText::new("Volume")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(tokens.on_surface),
+                            );
+                            ui.spacing_mut().slider_width = 180.0;
+                            ui.add(
+                                egui::Slider::new(&mut self.edit_volume, 0.0..=1.0)
+                                    .show_value(false),
+                            );
+                            let pct = (self.edit_volume * 100.0).round() as u32;
+                            ui.label(
+                                RichText::new(format!("{pct}%"))
+                                    .monospace()
+                                    .strong()
+                                    .size(12.5)
+                                    .color(tokens.on_surface),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_sized(
+                                        [86.0, 28.0],
+                                        theme::secondary_button("Tes Bunyi", tokens),
+                                    )
+                                    .clicked()
+                                {
+                                    let sound = self.edit_sound.clone();
+                                    let vol = self.edit_volume;
+                                    if self.audio.play_file(&sound, vol).is_err() {
+                                        self.audio.play_beep(vol);
+                                        self.push_log(
+                                            "Tes bunyi: file belum ada, pakai beep bawaan.",
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(12.0);
+
+                // 5. Status Alarm (lebar penuh tepat `w`)
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("Status alarm aktif")
+                                .size(13.0)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.label(
+                            RichText::new("Jika dimatikan, alarm tetap tersimpan tanpa dibunyikan.")
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        theme::material_switch(ui, &mut self.edit_enabled, true, tokens);
+                    });
+                });
+
+                // Pratinjau bentrok langsung di dalam modal (non-blocking)
+                if self.edit_enabled {
+                    if let Some(clash) = self.find_editor_conflict() {
+                        ui.add_space(8.0);
+                        Frame::new()
+                            .fill(tokens.warning_container)
+                            .stroke(Stroke::new(1.0_f32, tokens.warning))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(w - 20.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Perhatian: jam & hari ini bentrok dengan alarm aktif '{clash}'."
+                                    ))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(tokens.on_warning_container),
+                                );
+                            });
+                    }
+                }
+
+                if !self.edit_error.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(&self.edit_error)
+                            .size(12.5)
+                            .strong()
+                            .color(tokens.error),
+                    );
+                }
+
+                ui.add_space(14.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(12.0);
+
+                // Footer aksi Material 3 (Tes Peringatan di kiri, Batal & Simpan di kanan)
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    if ui
+                        .add(
+                            theme::secondary_button("Tes Peringatan", tokens)
+                                .min_size(Vec2::new(112.0, 34.0)),
+                        )
+                        .on_hover_text("Tes tampilan popup peringatan desktop untuk alarm ini (tanpa suara)")
+                        .clicked()
+                    {
+                        let n = self.edit_name.clone();
+                        let t = normalize_time_str(&self.edit_time)
+                            .unwrap_or_else(|| self.edit_time.clone());
+                        let m = self.edit_warning;
+                        self.test_warning_popup(&n, &t, m);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                theme::filled_button("Simpan Alarm", tokens)
+                                    .min_size(Vec2::new(118.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                        if ui
+                            .add(
+                                theme::secondary_button("Batal", tokens)
+                                    .min_size(Vec2::new(78.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if cancel {
+            self.editing = false;
+            self.edit_error.clear();
+        } else if save {
+            self.save_editor();
+        }
+    }
+
+    /// Cek apakah isian modal saat ini bentrok dengan alarm aktif lain di jadwal.
+    fn find_editor_conflict(&self) -> Option<String> {
+        let normalized = normalize_time_str(&self.edit_time)?;
+        let target_time = chrono::NaiveTime::parse_from_str(&normalized, "%H:%M").ok()?;
+        for a in &self.schedule.alarms {
+            if !a.enabled || Some(a.id) == self.edit_id {
+                continue;
+            }
+            if a.time_parsed() != Some(target_time) {
+                continue;
+            }
+            let days = a.days.to_bools();
+            if (0..7).any(|d| self.edit_days[d] && days[d]) {
+                return Some(a.name.clone());
+            }
+        }
+        None
+    }
+
+    pub fn start_new(&mut self) {
+        self.editing = true;
+        self.edit_id = None;
+        self.edit_name = String::new();
+        self.edit_time = "07:30".to_string();
+        self.edit_days = Days::Weekdays.to_bools();
+        self.edit_sound = String::new();
+        self.edit_volume = 1.0;
+        self.edit_warning = self.schedule.warning_default_minutes;
+        self.edit_enabled = true;
+        self.edit_error.clear();
+    }
+
+    pub fn start_edit(&mut self, id: u32) {
+        if let Some(a) = self.schedule.alarms.iter().find(|a| a.id == id).cloned() {
+            self.editing = true;
+            self.edit_id = Some(id);
+            self.edit_name = a.name;
+            self.edit_time = a.time;
+            self.edit_days = a.days.to_bools();
+            self.edit_sound = a.sound;
+            self.edit_volume = a.volume;
+            self.edit_warning = a.warning_minutes;
+            self.edit_enabled = a.enabled;
+            self.edit_error.clear();
+        }
+    }
+
+    pub fn clone_alarm(&mut self, id: u32) {
+        if let Some(a) = self.schedule.alarms.iter().find(|a| a.id == id).cloned() {
+            let mut copy = a.clone();
+            copy.id = self.schedule.next_id();
+            copy.name = format!("{} - Copy", a.name);
+            self.schedule.alarms.push(copy);
+            self.schedule.save();
+            self.refresh_system_warnings();
+            self.push_log(&format!("Alarm '{}' di-clone.", a.name));
+        }
+    }
+
+    pub fn save_editor(&mut self) {
+        let name = self.edit_name.trim().to_string();
+        if name.is_empty() {
+            self.edit_error = "Nama alarm wajib diisi.".to_string();
+            return;
+        }
+        let Some(time) = normalize_time_str(&self.edit_time) else {
+            self.edit_error = "Jam harus valid format 24 jam (00:00 sampai 23:59).".to_string();
+            return;
+        };
+        self.edit_time = time.clone();
+        if !self.edit_days.iter().any(|&on| on) {
+            self.edit_error = "Pilih minimal satu hari aktif.".to_string();
+            return;
+        }
+        self.edit_error.clear();
+        let sound = self.copy_sound_to_app(&self.edit_sound);
+        let days = Days::from_bools(self.edit_days);
+        if let Some(id) = self.edit_id {
+            if let Some(a) = self.schedule.alarms.iter_mut().find(|a| a.id == id) {
+                a.name = name;
+                a.time = time;
+                a.days = days;
+                a.sound = sound;
+                a.volume = self.edit_volume;
+                a.warning_minutes = self.edit_warning;
+                a.enabled = self.edit_enabled;
+            }
+        } else {
+            let alarm = Alarm {
+                id: self.schedule.next_id(),
+                time,
+                days,
+                name,
+                sound,
+                volume: self.edit_volume,
+                warning_minutes: self.edit_warning,
+                enabled: self.edit_enabled,
+            };
+            self.schedule.alarms.push(alarm);
+        }
+        self.schedule.alarms.sort_by(|a, b| a.time.cmp(&b.time));
+        self.schedule.save();
+        self.refresh_system_warnings();
+        self.editing = false;
+        self.status = "Alarm disimpan.".to_string();
+    }
+
+    fn copy_sound_to_app(&self, path: &str) -> String {
+        if path.trim().is_empty() {
+            return String::new();
+        }
+        let src = std::path::Path::new(path);
+        let Some(name) = src.file_name() else {
+            return path.to_string();
+        };
+        if path.contains("data/sounds") || path.contains("assets/sounds") {
+            return path.to_string();
+        }
+        let dest_dir = std::path::Path::new("data/sounds");
+        let _ = std::fs::create_dir_all(dest_dir);
+        let dest = dest_dir.join(name);
+        match std::fs::copy(src, &dest) {
+            Ok(_) => dest.to_string_lossy().to_string(),
+            Err(_) => path.to_string(),
+        }
+    }
+
+    pub fn backup_schedule(&mut self) {
+        let default_name = format!(
+            "bel-sekolah-backup-{}.json",
+            Local::now().format("%Y%m%d-%H%M")
+        );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Jadwal JSON", &["json"])
+            .set_file_name(&default_name)
+            .save_file()
+        else {
+            return;
+        };
+        match self.schedule.export_to(&path) {
+            Ok(()) => {
+                self.status = "Backup jadwal tersimpan.".to_string();
+                self.push_log(&format!("Backup jadwal disimpan ke '{}'.", path.display()));
+            }
+            Err(e) => {
+                self.status = format!("Backup gagal: {e}");
+                self.push_log(&format!("PERINGATAN: backup jadwal gagal: {e}"));
+            }
+        }
+    }
+
+    pub fn restore_schedule(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Jadwal JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        match Schedule::import_from(&path) {
+            Ok(mut restored) => {
+                let safety_path = Schedule::pre_restore_backup_path();
+                let _ = self.schedule.export_to(&safety_path);
+
+                restored.alarms.sort_by(|a, b| a.time.cmp(&b.time));
+                let count = restored.alarms.len();
+                self.schedule = restored;
+                self.schedule.save();
+                self.refresh_system_warnings();
+                self.editing = false;
+                self.status = format!("Jadwal dipulihkan ({count} alarm).");
+                let fname = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("backup.json");
+                self.push_log(&format!("Jadwal di-restore dari '{fname}' ({count} alarm)."));
+            }
+            Err(e) => {
+                self.status = format!("Restore gagal: {e}");
+                self.push_log(&format!("PERINGATAN: restore jadwal gagal: {e}"));
+            }
+        }
+    }
+
+    pub fn apply_selected_template(&mut self) {
+        match Template::load_preset(self.selected_template) {
+            Ok(mut tpl) => {
+                let safety_path = Schedule::pre_template_backup_path();
+                let _ = self.schedule.export_to(&safety_path);
+
+                tpl.schedule.alarms.sort_by(|a, b| a.time.cmp(&b.time));
+                let count = tpl.schedule.alarms.len();
+                let active_count = tpl.schedule.alarms.iter().filter(|a| a.enabled).count();
+                self.schedule = tpl.schedule;
+                self.schedule.save();
+                self.refresh_system_warnings();
+                self.editing = false;
+                self.status = format!("Template '{}' diterapkan.", tpl.name);
+                self.push_log(&format!(
+                    "Template '{}' diterapkan ({active_count}/{count} alarm aktif).",
+                    tpl.name
+                ));
+            }
+            Err(e) => {
+                self.status = format!("Gagal memuat template: {e}");
+                self.push_log(&format!("PERINGATAN: gagal memuat template: {e}"));
+            }
+        }
+    }
+
+    pub fn save_current_to_template(&mut self) {
+        match Template::save_preset(self.selected_template, &self.schedule) {
+            Ok(name) => {
+                self.status = format!("Jadwal aktif disimpan ke template '{name}'.");
+                self.push_log(&format!("Jadwal aktif disimpan ke template '{name}'."));
+            }
+            Err(e) => {
+                self.status = format!("Gagal menyimpan template: {e}");
+                self.push_log(&format!("PERINGATAN: gagal menyimpan template: {e}"));
+            }
+        }
+    }
+
+    pub fn save_special_date(&mut self) {
+        let Some(parsed) = parse_special_date_input(&self.special_date_input) else {
+            self.status = "Format tanggal harus DD-MM-YYYY, contoh 25-12-2026.".to_string();
+            return;
+        };
+        // Simpan kanonis YYYY-MM-DD agar kompatibel dengan special_dates.json & scheduler.
+        let iso = parsed.format("%Y-%m-%d").to_string();
+        let display_id = parsed.format("%d-%m-%Y").to_string();
+        let template = if self.special_mode_input == SpecialDateMode::Template {
+            TEMPLATE_PRESETS
+                .get(self.special_template_input)
+                .map(|&(slug, _)| slug.to_string())
+                .unwrap_or_else(|| "ujian".to_string())
+        } else {
+            String::new()
+        };
+        let entry = SpecialDate {
+            date: iso,
+            mode: self.special_mode_input.clone(),
+            template,
+            note: self.special_note_input.trim().to_string(),
+        };
+        let summary = entry.summary();
+        self.special_dates.upsert(entry);
+        self.special_dates.save();
+        self.special_note_input.clear();
+        self.status = format!("Tanggal khusus {display_id} disimpan ({summary}).");
+        self.push_log(&format!("Tanggal khusus {display_id} disimpan: {summary}."));
+    }
+
+    /// Dialog konfirmasi Material Design 3 sebelum menghapus alarm atau tanggal khusus.
+    fn draw_delete_confirm_dialog(&mut self, ctx: &egui::Context, tokens: &PaletteTokens) {
+        let Some(target) = self.pending_delete.clone() else {
+            return;
+        };
+        let (title, body, detail) = match &target {
+            PendingDelete::Alarm { name, time, .. } => (
+                "Hapus Alarm?",
+                format!("Yakin ingin menghapus alarm '{name}' ({time})?"),
+                "Alarm yang dihapus tidak bisa dibatalkan kecuali lewat file Backup.",
+            ),
+            PendingDelete::SpecialDate {
+                display, summary, ..
+            } => (
+                "Hapus Tanggal Khusus?",
+                format!("Yakin ingin menghapus aturan pada {display} ({summary})?"),
+                "Setelah dihapus, tanggal tersebut akan kembali mengikuti jadwal rutin.",
+            ),
+        };
+
+        let mut confirm = false;
+        let mut cancel = false;
+
+        let dialog_frame = Frame::new()
+            .fill(tokens.surface_container_low)
+            .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(22))
+            .shadow(ctx.style().visuals.window_shadow);
+
+        egui::Window::new("delete_confirm_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(Order::Foreground)
+            .frame(dialog_frame)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let w = 360.0;
+                ui.set_min_width(w);
+                ui.set_max_width(w);
+
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    ui.label(
+                        RichText::new(title)
+                            .size(17.5)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_sized([28.0, 28.0], theme::row_pill_button("×", false, false, tokens))
+                            .on_hover_text("Batal (Esc)")
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(12.0);
+
+                ui.label(RichText::new(body).size(13.5).strong().color(tokens.on_surface));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(detail)
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+
+                ui.add_space(16.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                theme::emergency_button("Ya, Hapus", tokens)
+                                    .min_size(Vec2::new(100.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if ui
+                            .add(
+                                theme::secondary_button("Batal", tokens)
+                                    .min_size(Vec2::new(78.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if cancel {
+            self.pending_delete = None;
+        } else if confirm {
+            self.pending_delete = None;
+            match target {
+                PendingDelete::Alarm { id, name, time } => {
+                    self.schedule.alarms.retain(|a| a.id != id);
+                    self.schedule.save();
+                    self.refresh_system_warnings();
+                    self.status = format!("Alarm '{name}' dihapus.");
+                    self.push_log(&format!("Alarm '{name}' ({time}) dihapus."));
+                }
+                PendingDelete::SpecialDate {
+                    date_iso, display, ..
+                } => {
+                    self.special_dates.remove_date(&date_iso);
+                    self.special_dates.save();
+                    self.status = format!("Tanggal khusus {display} dihapus.");
+                    self.push_log(&format!("Tanggal khusus {display} dihapus."));
+                }
+            }
+        }
+    }
+
+    pub fn open_pin_dialog(&mut self, setup: bool) {
+        self.pin_dialog_open = true;
+        self.pin_dialog_setup = setup;
+        self.pin_focus_requested = true;
+        self.pin_input_current.clear();
+        self.pin_input_new.clear();
+        self.pin_input_confirm.clear();
+        self.pin_error.clear();
+    }
+
+    fn draw_pin_dialog(&mut self, ctx: &egui::Context, tokens: &PaletteTokens) {
+        let title = if self.pin_dialog_setup {
+            if self.pin_config.is_set() {
+                "Ubah / Hapus PIN"
+            } else {
+                "Atur PIN Pengaturan"
+            }
+        } else {
+            "Buka Kunci Pengaturan"
+        };
+
+        let mut submit_unlock = false;
+        let mut submit_save = false;
+        let mut submit_remove = false;
+        let mut cancel = false;
+
+        let dialog_frame = Frame::new()
+            .fill(tokens.surface_container_low)
+            .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(22))
+            .shadow(ctx.style().visuals.window_shadow);
+
+        egui::Window::new("pin_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(Order::Foreground)
+            .frame(dialog_frame)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let w = 330.0;
+                ui.set_min_width(w);
+                ui.set_max_width(w);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(17.5)
+                            .strong()
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(theme::row_pill_button("×", false, false, tokens))
+                            .on_hover_text("Tutup (Esc)")
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                theme::paint_hairline(ui, tokens.outline_variant);
+                ui.add_space(10.0);
+
+                if !self.pin_dialog_setup {
+                    ui.label(
+                        RichText::new("Masukkan PIN untuk membuka ubah jadwal:")
+                            .size(12.5)
+                            .color(tokens.on_surface_variant),
+                    );
+                    ui.add_space(6.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.pin_input_current)
+                            .password(true)
+                            .hint_text("Masukkan PIN...")
+                            .desired_width(w),
+                    );
+                    if self.pin_focus_requested {
+                        resp.request_focus();
+                        self.pin_focus_requested = false;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit_unlock = true;
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    theme::filled_button("Buka Kunci", tokens)
+                                        .min_size(Vec2::new(98.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                submit_unlock = true;
+                            }
+                            if ui
+                                .add(
+                                    theme::secondary_button("Batal", tokens)
+                                        .min_size(Vec2::new(70.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Lupa PIN? Hapus file data/pin.json lalu buka ulang aplikasi.")
+                            .size(11.5)
+                            .color(tokens.on_surface_variant),
+                    );
+                } else {
+                    if self.pin_config.is_set() {
+                        ui.label(RichText::new("PIN saat ini").size(12.5).strong());
+                        ui.add_space(2.0);
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.pin_input_current)
+                                .password(true)
+                                .desired_width(w),
+                        );
+                        if self.pin_focus_requested {
+                            resp.request_focus();
+                            self.pin_focus_requested = false;
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.label(RichText::new("PIN baru (minimal 4 karakter)").size(12.5).strong());
+                    ui.add_space(2.0);
+                    let resp_new = ui.add(
+                        egui::TextEdit::singleline(&mut self.pin_input_new)
+                            .password(true)
+                            .desired_width(w),
+                    );
+                    if self.pin_focus_requested {
+                        resp_new.request_focus();
+                        self.pin_focus_requested = false;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Ulangi PIN baru").size(12.5).strong());
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.pin_input_confirm)
+                            .password(true)
+                            .desired_width(w),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if self.pin_config.is_set()
+                            && ui
+                                .add(theme::row_pill_button("Hapus PIN", true, false, tokens))
+                                .clicked()
+                        {
+                            submit_remove = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    theme::filled_button("Simpan PIN", tokens)
+                                        .min_size(Vec2::new(96.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                submit_save = true;
+                            }
+                            if ui
+                                .add(
+                                    theme::secondary_button("Batal", tokens)
+                                        .min_size(Vec2::new(70.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                    });
+                }
+
+                if !self.pin_error.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&self.pin_error).color(tokens.error).strong());
+                }
+            });
+
+        if cancel {
+            self.pin_dialog_open = false;
+            return;
+        }
+        if submit_unlock {
+            if self.pin_config.verify(self.pin_input_current.trim()) {
+                self.pin_locked = false;
+                self.pin_dialog_open = false;
+                self.pin_input_current.clear();
+                self.pin_error.clear();
+                self.status = "Pengaturan dibuka.".to_string();
+                self.push_log("Pengaturan dibuka dengan PIN.");
+            } else {
+                self.pin_error = "PIN salah.".to_string();
+                self.pin_input_current.clear();
+                self.pin_focus_requested = true;
+            }
+            return;
+        }
+        if submit_remove {
+            if !self.pin_config.verify(self.pin_input_current.trim()) {
+                self.pin_error = "Masukkan PIN saat ini yang benar untuk menghapus PIN.".to_string();
+                return;
+            }
+            self.pin_config.clear();
+            match self.pin_config.save() {
+                Ok(()) => {
+                    self.pin_locked = false;
+                    self.pin_dialog_open = false;
+                    self.status = "Kunci PIN dihapus.".to_string();
+                    self.push_log("Kunci PIN dihapus.");
+                }
+                Err(e) => self.pin_error = e,
+            }
+            return;
+        }
+        if submit_save {
+            if self.pin_config.is_set() && !self.pin_config.verify(self.pin_input_current.trim()) {
+                self.pin_error = "PIN saat ini salah.".to_string();
+                return;
+            }
+            if self.pin_input_new.trim() != self.pin_input_confirm.trim() {
+                self.pin_error = "Konfirmasi PIN baru tidak cocok.".to_string();
+                return;
+            }
+            match self.pin_config.set_pin(&self.pin_input_new) {
+                Ok(()) => match self.pin_config.save() {
+                    Ok(()) => {
+                        self.pin_locked = false;
+                        self.pin_dialog_open = false;
+                        self.status =
+                            "PIN disimpan. Klik 'Kunci Pengaturan' untuk mengunci.".to_string();
+                        self.push_log("PIN pengaturan disimpan.");
+                    }
+                    Err(e) => self.pin_error = e,
+                },
+                Err(e) => self.pin_error = e,
+            }
+        }
+    }
+}
+
+/// Gambar latar redup (scrim) di belakang modal Material 3 agar fokus visual jelas.
+fn draw_modal_scrim(ctx: &egui::Context, tokens: &PaletteTokens) {
+    let screen = ctx.screen_rect();
+    let alpha = if tokens.dark_mode { 135 } else { 75 };
+    egui::Area::new(egui::Id::new("modal_scrim"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(alpha));
+        });
+}
+
+/// Sel tabel dengan lebar & tinggi eksak terkunci ke pixel + garis pemisah kolom vertikal.
+fn table_cell(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    align: Align,
+    draw_right_divider: bool,
+    tokens: &PaletteTokens,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    let inner = rect.shrink2(Vec2::new(8.0, 0.0));
+    let layout = match align {
+        Align::Min => Layout::left_to_right(Align::Center),
+        Align::Center => Layout::centered_and_justified(egui::Direction::LeftToRight),
+        Align::Max => Layout::right_to_left(Align::Center),
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    content(&mut child);
+
+    if draw_right_divider {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.right(), rect.top()),
+                Pos2::new(rect.right(), rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, tokens.row_rule),
+        );
+    }
+}
+
+/// Baris bagian Pengaturan 2 kolom dengan lebar kartu kanan terkunci seragam di seluruh halaman.
+fn settings_section(
+    ui: &mut egui::Ui,
+    total_w: f32,
+    tokens: &PaletteTokens,
+    title: &str,
+    description: &str,
+    summary: Option<&str>,
+    panel_body: impl FnOnce(&mut egui::Ui, f32),
+) {
+    let label_w = (total_w * 0.32).clamp(195.0, 240.0);
+    let gap = 18.0;
+    let panel_w = (total_w - label_w - gap).max(300.0);
+    let inner_w = (panel_w - 32.0).max(260.0);
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+
+        ui.vertical(|ui| {
+            ui.set_min_width(label_w);
+            ui.set_max_width(label_w);
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(title)
+                    .size(14.5)
+                    .strong()
+                    .color(tokens.on_surface),
+            );
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(description)
+                    .size(12.0)
+                    .color(tokens.on_surface_variant),
+            );
+            if let Some(s) = summary {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(s)
+                        .size(11.5)
+                        .strong()
+                        .color(tokens.primary),
+                );
+            }
+        });
+
+        ui.add_space(gap);
+
+        ui.vertical(|ui| {
+            ui.set_min_width(panel_w);
+            ui.set_max_width(panel_w);
+            theme::tonal_card_frame(tokens, 12)
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    panel_body(ui, inner_w);
+                });
+        });
+    });
+}
+
+fn is_error_status(status: &str) -> bool {
+    status.starts_with("Gagal")
+        || status.starts_with("Backup gagal")
+        || status.starts_with("Restore gagal")
+        || status.starts_with("Jam harus")
+        || status.starts_with("Format tanggal")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{cut}…")
+    }
+}
+
+/// Tampilkan hanya nama file suara (dipotong bila terlalu panjang).
+fn short_sound_label(path: &str, max_chars: usize) -> String {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    truncate_chars(name, max_chars)
+}
+
+/// Filter pencarian tabel alarm (case-insensitive pada nama, jam, hari, dan nama file suara).
+fn alarm_matches_query(alarm: &Alarm, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    alarm.name.to_ascii_lowercase().contains(&q)
+        || alarm.time.to_ascii_lowercase().contains(&q)
+        || alarm.days.label().to_ascii_lowercase().contains(&q)
+        || alarm.sound.to_ascii_lowercase().contains(&q)
+}
+
+/// Format otomatis input jam saat mengetik:
+/// - `2234` -> `22:34`, `223` -> `22:3`, `22.34` -> `22:34`
+/// - `22:` (saat backspace dari `22:3`) -> `22` agar backspace tidak pernah terjebak
+/// - `7:30` tetap dijaga saat mengetik dan dinormalisasi ke `07:30` saat disimpan.
+fn format_time_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((h_part, m_part)) = trimmed.split_once(':').or_else(|| trimmed.split_once('.')) {
+        let h_digits: String = h_part.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+        let m_digits: String = m_part.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+        if h_digits.len() == 1 && !m_digits.is_empty() {
+            return format!("{h_digits}:{m_digits}");
+        }
+        if h_digits.len() == 1 && m_digits.is_empty() && trimmed.ends_with([':', '.']) {
+            return format!("{h_digits}:");
+        }
+    }
+
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
+    match digits.len() {
+        0..=2 => digits,
+        _ => format!("{}:{}", &digits[..2], &digits[2..]),
+    }
+}
+
+/// Normalisasi input jam ke `"HH:MM"` 24 jam yang valid (menerima `"2234"`, `"22:34"`, `"7:30"`, `"22.34"`).
+fn normalize_time_str(raw: &str) -> Option<String> {
+    let formatted = format_time_input(raw);
+    let (h_str, m_str) = formatted.split_once(':')?;
+    if h_str.is_empty() || m_str.len() != 2 {
+        return None;
+    }
+    let h: u32 = h_str.parse().ok()?;
+    let m: u32 = m_str.parse().ok()?;
+    if h < 24 && m < 60 {
+        Some(format!("{h:02}:{m:02}"))
+    } else {
+        None
+    }
+}
+
+/// Parsing input tanggal khusus format Indonesia (`DD-MM-YYYY`, `DD/MM/YYYY`) atau fallback ISO (`YYYY-MM-DD`).
+fn parse_special_date_input(raw: &str) -> Option<NaiveDate> {
+    let s = raw.trim();
+    NaiveDate::parse_from_str(s, "%d-%m-%Y")
+        .or_else(|_| NaiveDate::parse_from_str(s, "%d/%m/%Y"))
+        .or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+        .ok()
+}
+
+/// Format tanggal lengkap Bahasa Indonesia, contoh `"Sabtu, 28 November 2026"`.
+fn format_tanggal_id(dt: &DateTime<Local>) -> String {
+    format_naive_date_id(dt.date_naive())
+}
+
+fn format_naive_date_id(d: NaiveDate) -> String {
+    let hari = hari_id(d.weekday());
+    let bulan = match d.month() {
+        1 => "Januari",
+        2 => "Februari",
+        3 => "Maret",
+        4 => "April",
+        5 => "Mei",
+        6 => "Juni",
+        7 => "Juli",
+        8 => "Agustus",
+        9 => "September",
+        10 => "Oktober",
+        11 => "November",
+        12 => "Desember",
+        _ => "",
+    };
+    format!("{hari}, {:02} {bulan} {}", d.day(), d.year())
+}
+
+/// Format tanggal ringkas Bahasa Indonesia, contoh `"Sabtu, 28 Nov 2026"`.
+fn format_tanggal_ringkas_id(dt: &DateTime<Local>) -> String {
+    format_naive_date_ringkas_id(dt.date_naive())
+}
+
+fn format_naive_date_ringkas_id(d: NaiveDate) -> String {
+    let hari = hari_id(d.weekday());
+    let bulan = match d.month() {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "Mei",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Agu",
+        9 => "Sep",
+        10 => "Okt",
+        11 => "Nov",
+        12 => "Des",
+        _ => "",
+    };
+    format!("{hari}, {:02} {bulan} {}", d.day(), d.year())
+}
+
+fn hari_id(w: Weekday) -> &'static str {
+    match w {
+        Weekday::Mon => "Senin",
+        Weekday::Tue => "Selasa",
+        Weekday::Wed => "Rabu",
+        Weekday::Thu => "Kamis",
+        Weekday::Fri => "Jumat",
+        Weekday::Sat => "Sabtu",
+        Weekday::Sun => "Minggu",
+    }
+}
+
+/// Format hitung mundur detik ke `"HH:MM:SS"` atau `"X hari HH:MM:SS"`.
+fn format_countdown(total_secs: i64) -> String {
+    let secs = total_secs.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hours = rem / 3_600;
+    let mins = (rem % 3_600) / 60;
+    let s = rem % 60;
+    if days > 0 {
+        format!("{days} hari {hours:02}:{mins:02}:{s:02}")
+    } else {
+        format!("{hours:02}:{mins:02}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_filter_matches_name_time_days_case_insensitively() {
+        let alarm = Alarm {
+            id: 1,
+            time: "08:00".to_string(),
+            days: Days::Custom(vec![0]),
+            name: "UPACARA".to_string(),
+            sound: "data/sounds/upacara.mp3".to_string(),
+            volume: 1.0,
+            warning_minutes: 5,
+            enabled: true,
+        };
+        assert!(alarm_matches_query(&alarm, ""));
+        assert!(alarm_matches_query(&alarm, "upac"));
+        assert!(alarm_matches_query(&alarm, "08:00"));
+        assert!(alarm_matches_query(&alarm, "sen"));
+        assert!(!alarm_matches_query(&alarm, "pulang"));
+    }
+
+    #[test]
+    fn countdown_formats_hours_and_days_cleanly() {
+        assert_eq!(format_countdown(-5), "00:00:00");
+        assert_eq!(format_countdown(0), "00:00:00");
+        assert_eq!(format_countdown(299), "00:04:59");
+        assert_eq!(format_countdown(3661), "01:01:01");
+        assert_eq!(format_countdown(90061), "1 hari 01:01:01");
+    }
+
+    #[test]
+    fn indonesian_special_date_parser_and_formatter_work() {
+        let d = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        assert_eq!(parse_special_date_input("28-11-2026"), Some(d));
+        assert_eq!(parse_special_date_input("28/11/2026"), Some(d));
+        assert_eq!(parse_special_date_input("2026-11-28"), Some(d));
+        assert_eq!(parse_special_date_input("99-99-2026"), None);
+        assert_eq!(format_naive_date_id(d), "Sabtu, 28 November 2026");
+        assert_eq!(format_naive_date_ringkas_id(d), "Sabtu, 28 Nov 2026");
+    }
+
+    #[test]
+    fn time_input_auto_formats_digits_and_handles_backspace_and_normalize() {
+        assert_eq!(format_time_input("2"), "2");
+        assert_eq!(format_time_input("22"), "22");
+        assert_eq!(format_time_input("223"), "22:3");
+        assert_eq!(format_time_input("2234"), "22:34");
+        assert_eq!(format_time_input("223456"), "22:34");
+        assert_eq!(format_time_input("22.34"), "22:34");
+        assert_eq!(format_time_input("22:"), "22");
+        assert_eq!(format_time_input("7:30"), "7:30");
+
+        assert_eq!(normalize_time_str("2234").as_deref(), Some("22:34"));
+        assert_eq!(normalize_time_str("7:30").as_deref(), Some("07:30"));
+        assert_eq!(normalize_time_str("07.05").as_deref(), Some("07:05"));
+        assert_eq!(normalize_time_str("24:00"), None);
+        assert_eq!(normalize_time_str("12:60"), None);
+        assert_eq!(normalize_time_str("22:3"), None);
+    }
+}

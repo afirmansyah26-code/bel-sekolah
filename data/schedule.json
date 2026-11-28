@@ -1,0 +1,199 @@
+{
+  "app": "Bel Sekolah",
+  "timezone": "Asia/Jakarta",
+  "warning_default_minutes": 5,
+  "alarms": [
+    {
+      "id": 1,
+      "time": "06:10",
+      "days": "everyday",
+      "name": "DZIKIR PAGI",
+      "sound": "data/sounds\\Dzikir Al Matsurat Pagi  Ustadz Hanan Attaki - 192.mp3",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 3,
+      "time": "07:30",
+      "days": "weekdays",
+      "name": "MASUK",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 4,
+      "time": "08:00",
+      "days": [
+        "Mon"
+      ],
+      "name": "UPACARA",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 5,
+      "time": "08:00",
+      "days": [
+        "Tue",
+        "Thu",
+        "Fri"
+      ],
+      "name": "BEL MASUK KELAS",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 6,
+      "time": "08:00",
+      "days": [
+        "Wed"
+      ],
+      "name": "UPACARA PRAMUKA",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 7,
+      "time": "10:00",
+      "days": "weekdays",
+      "name": "ISTIRAHAT",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": false
+    },
+    {
+      "id": 8,
+      "time": "10:25",
+      "days": "weekdays",
+      "name": "MASUK KELAS KEMBALI",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": false
+    },
+    {
+      "id": 9,
+      "time": "10:45",
+      "days": [
+        "Fri"
+      ],
+      "name": "PULANG SEKOLAH",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 10,
+      "time": "11:15",
+      "days": [
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu"
+      ],
+      "name": "PULANG SEKOLAH",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 11,
+      "time": "11:45",
+      "days": "everyday",
+      "name": "MAKAN SIANG",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": false
+    },
+    {
+      "id": 12,
+      "time": "11:59",
+      "days": [
+        "Sun",
+        "Mon",
+        "Tue",
+        "Wed"
+      ],
+      "name": "DZUHUR",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 13,
+      "time": "13:00",
+      "days": "weekdays",
+      "name": "BEL MASUK KELAS",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 14,
+      "time": "13:05",
+      "days": "weekdays",
+      "name": "EKSKUL MULAI",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 15,
+      "time": "14:59",
+      "days": "weekdays",
+      "name": "EKSKUL BERAKHIR",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 5,
+      "enabled": true
+    },
+    {
+      "id": 16,
+      "time": "15:01",
+      "days": "everyday",
+      "name": "ASHAR",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": false
+    },
+    {
+      "id": 17,
+      "time": "17:00",
+      "days": [
+        "Sun"
+      ],
+      "name": "DZIKIR SORE",
+      "sound": "",
+      "volume": 1.0,
+      "warning_minutes": 0,
+      "enabled": true
+    },
+    {
+      "id": 18,
+      "time": "22:20",
+      "days": "everyday",
+      "name": "TES TRAY",
+      "sound": "data/sounds\\BEL MASUK BU ICHA_mixdown.mp3",
+      "volume": 1.0,
+      "warning_minutes": 1,
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+[package]
+name = "bel-sekolah"
+version = "0.1.0"
+edition = "2021"
+description = "Aplikasi bel sekolah desktop, ringan, Rust murni (egui) — pengganti Free Alarm Clock"
+license = "MIT"
+
+[dependencies]
+# UI ringan, renderer glow (OpenGL) — cocok untuk PC low-end, tanpa WebView.
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+# Audio MP3/WAV
+rodio = "0.20"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# File picker native (pilih MP3/WAV)
+rfd = "0.15"
+# Tray icon. v0.20.1 adalah rilis yang dev-dependency-nya memakai eframe 0.31 / winit 0.30,
+# jadi tidak menarik winit versi lain ke project ini.
+tray-icon = "0.20.1"
+# Untuk mengambil HWND window utama dari CreationContext (hide-to-tray via Win32).
+# Versi ini sudah dipakai eframe 0.31, jadi tidak menambah paket baru ke lockfile.
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
