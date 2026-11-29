@@ -86,7 +86,7 @@ File hasil build berada di `target\release\bel-sekolah.exe` (~6 MB, `windows_sub
 - **Suara Custom & Fallback Aman:** dukungan MP3/WAV per alarm dengan volume masing-masing, otomatis fallback ke beep bawaan bila file suara kosong/hilang/rusak.
 - **Template, Tanggal Khusus & Backup:** 5 preset otomatis (`Normal`, `Upacara Senin`, `Ramadhan`, `Ujian`, `Libur`), penjadwalan tanggal khusus (`DD-MM-YYYY`), serta Backup/Restore JSON.
 - **Jadwal Sholat & Alarm Adzan:** 8 waktu sholat harian dari MyQuran API v2 (cadangan Kemenag SIHAT) dengan cache bulanan offline (`data/prayer_times.json`), pemilih kota se-Indonesia (default `KOTA JAKARTA`), toggle adzan global & per waktu sholat, file audio adzan custom + Tes/Stop Adzan, serta ringkasan di Jam Besar.
-- **Dashboard & Mode Fokus:** jam digital besar, 2 kolom *Bel Berikutnya* & *Jadwal Berikutnya*, kartu *Jadwal Sholat* hari ini, *Ayat Hari Ini* (berganti otomatis tiap hari), serta ringkasan *Informasi Hari Ini*.
+- **Dashboard & Mode Fokus:** jam digital besar, 2 kolom *Bel Berikutnya* & *Jadwal Berikutnya*, kartu *Jadwal Sholat* hari ini, *Ayat Hari Ini* online dari MyQuran API v2 (`/v2/quran/ayat/acak`, cache harian `data/daily_verse.json` + fallback offline otomatis), serta ringkasan *Informasi Hari Ini*.
 - **Keamanan & Auto-start:** Kunci PIN untuk mencegah perubahan tak sengaja, serta Auto-start Windows dengan normalisasi direktori kerja otomatis saat PC restart.
 
 ## Struktur Proyek

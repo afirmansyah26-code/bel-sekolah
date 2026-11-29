@@ -27,6 +27,7 @@ pub const SOURCE_SIHAT: &str = "Kemenag SIHAT";
 
 const MYQURAN_CITIES_URL: &str = "https://api.myquran.com/v2/sholat/kota/semua";
 const MYQURAN_SCHEDULE_BASE: &str = "https://api.myquran.com/v2/sholat/jadwal";
+const MYQURAN_RANDOM_AYAT_URL: &str = "https://api.myquran.com/v2/quran/ayat/acak";
 const SIHAT_BASE: &str = "https://bimasislam.kemenag.go.id/api/sihat";
 
 /// Lima waktu sholat wajib yang bisa memicu alarm adzan.
@@ -555,7 +556,158 @@ pub const DAILY_VERSES: &[DailyVerse] = &[
     },
 ];
 
-/// Ambil Ayat Hari Ini berdasarkan tanggal lokal + offset navigasi opsional (`‹` / `›`).
+/// Cache harian Ayat Hari Ini dari MyQuran API v2 (`/v2/quran/ayat/acak`)
+/// disimpan di `data/daily_verse.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedDailyVerse {
+    pub date: String,      // "2026-11-29"
+    pub reference: String, // "QS. 'Abasa [80]: 22"
+    #[serde(default)]
+    pub latin: String,
+    pub text: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub fetched_at: String,
+}
+
+impl CachedDailyVerse {
+    pub fn data_path() -> PathBuf {
+        Schedule::data_path().with_file_name("daily_verse.json")
+    }
+
+    pub fn load() -> Option<Self> {
+        Self::load_from(&Self::data_path())
+    }
+
+    pub fn load_from(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        let v: Self = serde_json::from_str(&text).ok()?;
+        if v.reference.trim().is_empty() || v.text.trim().is_empty() {
+            return None;
+        }
+        Some(v)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::data_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        write_json_pretty(path, self)
+    }
+
+    pub fn is_for_date(&self, date: NaiveDate) -> bool {
+        self.date == date.format("%Y-%m-%d").to_string()
+    }
+}
+
+/// Ambil satu ayat acak dari MyQuran API v2 (`GET /v2/quran/ayat/acak`) untuk Ayat Hari Ini.
+pub fn fetch_random_verse(today: NaiveDate) -> Result<CachedDailyVerse, String> {
+    let agent = build_http_agent()?;
+    let body = http_get_text(&agent, MYQURAN_RANDOM_AYAT_URL)?;
+    let fetched_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    parse_myquran_random_ayat_json(&body, today, &fetched_at)
+}
+
+#[derive(Deserialize)]
+struct MyQuranAyatResp {
+    #[serde(default)]
+    status: Option<bool>,
+    data: Option<MyQuranAyatData>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranAyatData {
+    #[serde(default)]
+    info: Option<MyQuranAyatInfo>,
+    #[serde(default)]
+    ayat: Option<MyQuranAyatBody>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranAyatInfo {
+    #[serde(default)]
+    surat: Option<MyQuranSuratInfo>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranSuratInfo {
+    #[serde(default)]
+    id: serde_json::Value,
+    #[serde(default)]
+    nama: Option<MyQuranSuratNama>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranSuratNama {
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct MyQuranAyatBody {
+    #[serde(default)]
+    surah: serde_json::Value,
+    #[serde(default)]
+    ayah: serde_json::Value,
+    #[serde(default)]
+    latin: String,
+    #[serde(default)]
+    text: String,
+}
+
+pub fn parse_myquran_random_ayat_json(
+    body: &str,
+    today: NaiveDate,
+    fetched_at: &str,
+) -> Result<CachedDailyVerse, String> {
+    let parsed: MyQuranAyatResp =
+        serde_json::from_str(body).map_err(|e| format!("JSON ayat MyQuran tidak valid: {e}"))?;
+    if parsed.status == Some(false) {
+        return Err("MyQuran ayat mengembalikan status=false".to_string());
+    }
+    let Some(data) = parsed.data else {
+        return Err("field 'data' ayat MyQuran kosong".to_string());
+    };
+    let Some(ayat) = data.ayat else {
+        return Err("field 'ayat' MyQuran kosong".to_string());
+    };
+    let text = ayat.text.trim().to_string();
+    if text.is_empty() {
+        return Err("teks terjemahan ayat kosong".to_string());
+    }
+
+    let surah_info = data.info.and_then(|i| i.surat);
+    let surah_name = surah_info
+        .as_ref()
+        .and_then(|s| s.nama.as_ref())
+        .map(|n| n.id.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let surah_num = json_value_to_string(&ayat.surah)
+        .filter(|s| !s.is_empty())
+        .or_else(|| surah_info.as_ref().and_then(|s| json_value_to_string(&s.id)))
+        .unwrap_or_default();
+    let ayah_num = json_value_to_string(&ayat.ayah).unwrap_or_default();
+
+    let reference = match (surah_name, surah_num.is_empty(), ayah_num.is_empty()) {
+        (Some(name), false, false) => format!("QS. {name} [{surah_num}]: {ayah_num}"),
+        (Some(name), _, false) => format!("QS. {name}: {ayah_num}"),
+        (None, false, false) => format!("QS. {surah_num}: {ayah_num}"),
+        _ => "Al-Qur'an".to_string(),
+    };
+
+    Ok(CachedDailyVerse {
+        date: today.format("%Y-%m-%d").to_string(),
+        reference,
+        latin: ayat.latin.trim().to_string(),
+        text,
+        source: SOURCE_MYQURAN.to_string(),
+        fetched_at: fetched_at.to_string(),
+    })
+}
+
+/// Ambil Ayat Hari Ini offline (fallback saat tidak ada internet & belum ada cache online).
 pub fn daily_verse_for(date: NaiveDate, offset: isize) -> &'static DailyVerse {
     let len = DAILY_VERSES.len() as isize;
     let base = (date.year() as isize * 366 + date.ordinal0() as isize) + offset;
@@ -1404,6 +1556,45 @@ mod tests {
     }
 
     #[test]
+    fn parses_myquran_random_ayat_json_and_roundtrips_cache() {
+        let sample = r#"{
+            "status": true,
+            "data": {
+                "info": {
+                    "surat": {
+                        "id": 80,
+                        "nama": { "ar": "عبس", "id": "'Abasa" }
+                    }
+                },
+                "ayat": {
+                    "ayah": "22",
+                    "surah": "80",
+                    "latin": "Summa iza sya'a ansyarah(u).",
+                    "text": "Kemudian, jika menghendaki, Dia membangkitkannya kembali."
+                }
+            }
+        }"#;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let parsed =
+            parse_myquran_random_ayat_json(sample, today, "2026-11-29 09:50:00").unwrap();
+        assert_eq!(parsed.reference, "QS. 'Abasa [80]: 22");
+        assert_eq!(parsed.latin, "Summa iza sya'a ansyarah(u).");
+        assert_eq!(
+            parsed.text,
+            "Kemudian, jika menghendaki, Dia membangkitkannya kembali."
+        );
+        assert!(parsed.is_for_date(today));
+        assert!(!parsed.is_for_date(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()));
+
+        let dir = std::env::temp_dir().join(format!("bel_daily_verse_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("daily_verse.json");
+        parsed.save_to(&path).unwrap();
+        assert_eq!(CachedDailyVerse::load_from(&path).unwrap(), parsed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     #[ignore = "butuh koneksi internet live ke MyQuran & Kemenag SIHAT"]
     fn live_fetch_jakarta_depok_and_sihat_fallback_match_spec() {
         // 1) Daftar kota MyQuran mengandung 1301 (KOTA JAKARTA) dan 1225 (KOTA DEPOK)
@@ -1472,5 +1663,11 @@ mod tests {
         .expect("fallback SIHAT Jakarta gagal");
         assert_eq!(sihat_jkt.source, SOURCE_SIHAT);
         assert_eq!(sihat_jkt.days.len(), 30);
+
+        // 5) Verifikasi Ayat Hari Ini live dari MyQuran /v2/quran/ayat/acak
+        let verse = fetch_random_verse(d29).expect("fetch_random_verse gagal");
+        assert_eq!(verse.source, SOURCE_MYQURAN);
+        assert!(verse.reference.starts_with("QS."));
+        assert!(!verse.text.is_empty());
     }
 }

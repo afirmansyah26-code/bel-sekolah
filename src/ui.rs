@@ -1219,6 +1219,7 @@ impl BelApp {
         let mut goto_schedule = false;
         let mut goto_prayer = false;
         let mut cancel_pause = false;
+        let mut refresh_verse = false;
         let mut verse_delta: isize = 0;
 
         egui::ScrollArea::vertical()
@@ -1815,9 +1816,40 @@ impl BelApp {
                                 ui.set_min_width(right_w);
                                 ui.set_max_width(right_w);
 
-                                // Kartu 2A: Ayat Hari Ini
-                                let verse =
+                                // Kartu 2A: Ayat Hari Ini (online MyQuran /v2/quran/ayat/acak + cache harian + fallback offline)
+                                let online_verse = self.daily_verse.clone();
+                                let fallback_verse =
                                     prayer::daily_verse_for(today, self.dashboard_verse_offset);
+                                let verse_ref = online_verse
+                                    .as_ref()
+                                    .map(|v| v.reference.as_str())
+                                    .unwrap_or(fallback_verse.reference);
+                                let verse_text = online_verse
+                                    .as_ref()
+                                    .map(|v| v.text.as_str())
+                                    .unwrap_or(fallback_verse.text);
+                                let verse_latin = online_verse
+                                    .as_ref()
+                                    .map(|v| v.latin.as_str())
+                                    .unwrap_or("");
+                                let verse_footer = if let Some(ref ov) = online_verse {
+                                    if self.daily_verse_offline || !ov.is_for_date(today) {
+                                        format!(
+                                            "Sumber: {} (cache offline {})",
+                                            ov.source, ov.date
+                                        )
+                                    } else {
+                                        format!("Sumber: {}", ov.source)
+                                    }
+                                } else if self.daily_verse_fetching {
+                                    "Memuat ayat dari MyQuran API v2...".to_string()
+                                } else {
+                                    format!(
+                                        "Mode offline (ayat lokal)  •  Tema: {}",
+                                        fallback_verse.topic
+                                    )
+                                };
+
                                 theme::tonal_card_frame(tokens, 14)
                                     .inner_margin(Margin::symmetric(16, 14))
                                     .show(ui, |ui| {
@@ -1834,28 +1866,49 @@ impl BelApp {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
+                                                    let btn_lbl = if self.daily_verse_fetching {
+                                                        "Memuat..."
+                                                    } else {
+                                                        "Acak"
+                                                    };
                                                     if ui
-                                                        .add(theme::row_pill_button(
-                                                            ">", false, false, tokens,
-                                                        ))
-                                                        .on_hover_text("Ayat berikutnya")
+                                                        .add_enabled(
+                                                            !self.daily_verse_fetching,
+                                                            theme::row_pill_button(
+                                                                btn_lbl, false, false, tokens,
+                                                            ),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Ambil ayat acak baru dari MyQuran API v2",
+                                                        )
                                                         .clicked()
                                                     {
-                                                        verse_delta = 1;
+                                                        refresh_verse = true;
                                                     }
-                                                    if ui
-                                                        .add(theme::row_pill_button(
-                                                            "<", false, false, tokens,
-                                                        ))
-                                                        .on_hover_text("Ayat sebelumnya")
-                                                        .clicked()
-                                                    {
-                                                        verse_delta = -1;
+                                                    if online_verse.is_none() {
+                                                        if ui
+                                                            .add(theme::row_pill_button(
+                                                                ">", false, false, tokens,
+                                                            ))
+                                                            .on_hover_text("Ayat offline berikutnya")
+                                                            .clicked()
+                                                        {
+                                                            verse_delta = 1;
+                                                        }
+                                                        if ui
+                                                            .add(theme::row_pill_button(
+                                                                "<", false, false, tokens,
+                                                            ))
+                                                            .on_hover_text("Ayat offline sebelumnya")
+                                                            .clicked()
+                                                        {
+                                                            verse_delta = -1;
+                                                        }
                                                     }
                                                     ui.add_space(4.0);
                                                     theme::status_chip(
                                                         ui,
-                                                        verse.reference,
+                                                        verse_ref,
                                                         tokens.primary_container,
                                                         tokens.on_primary_container,
                                                     );
@@ -1870,19 +1923,25 @@ impl BelApp {
                                             ui.add_space(12.0);
                                             ui.vertical(|ui| {
                                                 ui.set_max_width((right_inner_w - 16.0).max(160.0));
+                                                if !verse_latin.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(verse_latin)
+                                                            .italics()
+                                                            .size(12.0)
+                                                            .color(tokens.on_surface_variant),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                }
                                                 ui.label(
-                                                    RichText::new(format!("\"{}\"", verse.text))
+                                                    RichText::new(format!("\"{verse_text}\""))
                                                         .size(13.5)
                                                         .color(tokens.on_surface),
                                                 );
                                                 ui.add_space(6.0);
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Tema: {}",
-                                                        verse.topic
-                                                    ))
-                                                    .size(11.5)
-                                                    .color(tokens.on_surface_variant),
+                                                    RichText::new(&verse_footer)
+                                                        .size(11.5)
+                                                        .color(tokens.on_surface_variant),
                                                 );
                                             });
                                         });
@@ -2053,6 +2112,9 @@ impl BelApp {
 
         if cancel_pause {
             self.cancel_pause_today();
+        }
+        if refresh_verse {
+            self.trigger_daily_verse_fetch(ctx.clone());
         }
         if verse_delta != 0 {
             self.dashboard_verse_offset = self.dashboard_verse_offset.saturating_add(verse_delta);

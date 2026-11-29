@@ -13,6 +13,7 @@ data/special_dates.json
 data/prayer_config.json
 data/prayer_times.json
 data/prayer_cities.json
+data/daily_verse.json
 data/schedule.before-restore.json
 data/schedule.before-template.json
 data/templates/

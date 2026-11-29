@@ -26,7 +26,9 @@ mod win32;
 use audio::{AudioControl, AudioPlayer};
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use egui::viewport::ViewportCommand;
-use prayer::{FetchMonthOutcome, PrayerCache, PrayerCity, PrayerConfig, PrayerSyncStatus};
+use prayer::{
+    CachedDailyVerse, FetchMonthOutcome, PrayerCache, PrayerCity, PrayerConfig, PrayerSyncStatus,
+};
 use raw_window_handle::HasWindowHandle;
 use schedule::{Alarm, PinConfig, Schedule, SpecialDateMode, SpecialDates, Template};
 use std::collections::HashSet;
@@ -75,6 +77,7 @@ struct SharedState {
     pending_logs: Vec<String>,
     pending_prayer_fetch: Option<Result<FetchMonthOutcome, String>>,
     pending_prayer_cities: Option<Result<Vec<PrayerCity>, String>>,
+    pending_daily_verse: Option<Result<CachedDailyVerse, String>>,
     #[cfg(not(windows))]
     pending_warning_popup: Option<String>,
     #[cfg(not(windows))]
@@ -145,9 +148,14 @@ pub struct BelApp {
     pub prayer_city_search: String,
     pub prayer_cities_loading: bool,
     pub prayer_cities_error: String,
+    pub daily_verse: Option<CachedDailyVerse>,
+    pub daily_verse_fetching: bool,
+    pub daily_verse_offline: bool,
     prayer_fetching: Arc<AtomicBool>,
     prayer_cities_fetching: Arc<AtomicBool>,
+    daily_verse_fetching_flag: Arc<AtomicBool>,
     prayer_last_auto_key: Option<(String, i32, u32)>,
+    daily_verse_last_auto_date: Option<NaiveDate>,
     // Tray, scheduler background & kontrol manual
     tray: Option<Tray>,
     tray_quit: bool,
@@ -195,6 +203,8 @@ impl BelApp {
         let prayer_fetching = Arc::new(AtomicBool::new(false));
         let prayer_cities = prayer::load_cached_cities();
         let prayer_cities_fetching = Arc::new(AtomicBool::new(false));
+        let daily_verse = CachedDailyVerse::load();
+        let daily_verse_fetching_flag = Arc::new(AtomicBool::new(false));
         let theme = ThemeConfig::load();
         theme::apply_fonts(&cc.egui_ctx, theme.font);
         theme.apply(&cc.egui_ctx);
@@ -267,9 +277,14 @@ impl BelApp {
             prayer_city_search: String::new(),
             prayer_cities_loading: false,
             prayer_cities_error: String::new(),
+            daily_verse,
+            daily_verse_fetching: false,
+            daily_verse_offline: false,
             prayer_fetching,
             prayer_cities_fetching,
+            daily_verse_fetching_flag,
             prayer_last_auto_key: None,
+            daily_verse_last_auto_date: None,
             tray: None,
             tray_quit: false,
             paused_date: None,
@@ -395,7 +410,56 @@ impl BelApp {
         } else {
             app.trigger_prayer_fetch(cc.egui_ctx.clone());
         }
+
+        // Muat Ayat Hari Ini dari MyQuran (/v2/quran/ayat/acak) 1x per hari di thread background.
+        if app
+            .daily_verse
+            .as_ref()
+            .is_some_and(|v| v.is_for_date(today_init))
+        {
+            app.daily_verse_last_auto_date = Some(today_init);
+        } else {
+            app.trigger_daily_verse_fetch(cc.egui_ctx.clone());
+        }
         app
+    }
+
+    /// Ambil Ayat Hari Ini dari MyQuran API v2 di thread background (simpan ke `data/daily_verse.json`).
+    pub fn trigger_daily_verse_fetch(&mut self, ctx: egui::Context) {
+        if self
+            .daily_verse_fetching_flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let today = Local::now().date_naive();
+        self.daily_verse_fetching = true;
+        self.daily_verse_last_auto_date = Some(today);
+
+        let shared = Arc::clone(&self.shared);
+        let flag = Arc::clone(&self.daily_verse_fetching_flag);
+        let spawn_res = std::thread::Builder::new()
+            .name("prayer-ayat".to_string())
+            .spawn(move || {
+                let res = prayer::fetch_random_verse(today);
+                if let Ok(ref verse) = res {
+                    let _ = verse.save();
+                }
+                if let Ok(mut s) = shared.lock() {
+                    s.pending_daily_verse = Some(res);
+                }
+                flag.store(false, Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawn_res {
+            self.daily_verse_fetching_flag.store(false, Ordering::SeqCst);
+            self.daily_verse_fetching = false;
+            self.daily_verse_offline = true;
+            self.push_log(&format!(
+                "PERINGATAN: gagal memulai thread Ayat Hari Ini: {e}"
+            ));
+        }
     }
 
     /// Jalankan fetch jadwal sholat sebulan penuh di thread background (tidak memblokir UI).
@@ -855,6 +919,7 @@ impl eframe::App for BelApp {
         // Sinkronkan state, popup peringatan, hasil fetch sholat & log dari thread background.
         let mut prayer_fetch_done: Option<Result<FetchMonthOutcome, String>> = None;
         let mut prayer_cities_done: Option<Result<Vec<PrayerCity>, String>> = None;
+        let mut daily_verse_done: Option<Result<CachedDailyVerse, String>> = None;
         if let Ok(mut s) = self.shared.lock() {
             for line in s.pending_logs.drain(..) {
                 self.log_lines.push(line);
@@ -867,6 +932,7 @@ impl eframe::App for BelApp {
             }
             prayer_fetch_done = s.pending_prayer_fetch.take();
             prayer_cities_done = s.pending_prayer_cities.take();
+            daily_verse_done = s.pending_daily_verse.take();
             #[cfg(not(windows))]
             {
                 if let Some(text) = s.pending_warning_popup.take() {
@@ -889,6 +955,26 @@ impl eframe::App for BelApp {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+        }
+
+        if let Some(verse_res) = daily_verse_done {
+            self.daily_verse_fetching = false;
+            match verse_res {
+                Ok(verse) => {
+                    self.push_log(&format!(
+                        "Ayat Hari Ini dimuat ({}): {}.",
+                        verse.source, verse.reference
+                    ));
+                    self.daily_verse = Some(verse);
+                    self.daily_verse_offline = false;
+                }
+                Err(err) => {
+                    self.daily_verse_offline = true;
+                    self.push_log(&format!(
+                        "PERINGATAN: gagal memuat Ayat Hari Ini ({err}); memakai cache/offline."
+                    ));
+                }
             }
         }
 
@@ -981,6 +1067,17 @@ impl eframe::App for BelApp {
             && !self.prayer_fetching.load(Ordering::Relaxed)
         {
             self.trigger_prayer_fetch(ctx.clone());
+        }
+
+        // Otomatis fetch Ayat Hari Ini baru bila tanggal berganti hari (1x per hari).
+        if self.daily_verse_last_auto_date != Some(today_now)
+            && !self
+                .daily_verse
+                .as_ref()
+                .is_some_and(|v| v.is_for_date(today_now))
+            && !self.daily_verse_fetching_flag.load(Ordering::Relaxed)
+        {
+            self.trigger_daily_verse_fetch(ctx.clone());
         }
 
         if self.tray_quit {
