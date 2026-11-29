@@ -39,9 +39,9 @@ use tray::{Tray, TrayAction};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppTab {
     #[default]
+    Dashboard,
     Schedule,
     Prayer,
-    Dashboard,
     SpecialDates,
     Settings,
 }
@@ -95,6 +95,7 @@ pub struct BelApp {
     pub search_query: String,
     pub active_tab: AppTab,
     pub dashboard_focus_mode: bool,
+    pub dashboard_verse_offset: isize,
     // Tema Material Design 3 & palet warna
     pub theme: ThemeConfig,
     pub app_icon_tex: Option<egui::TextureHandle>,
@@ -222,8 +223,9 @@ impl BelApp {
             autostart: is_autostart_enabled(),
             selected_template: 0,
             search_query: String::new(),
-            active_tab: AppTab::Schedule,
+            active_tab: AppTab::Dashboard,
             dashboard_focus_mode: false,
+            dashboard_verse_offset: 0,
             theme,
             app_icon_tex,
             special_dates,

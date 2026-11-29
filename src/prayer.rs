@@ -11,7 +11,7 @@
 
 use crate::schedule::Schedule;
 use crate::scheduler;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -421,6 +421,146 @@ pub fn load_cached_cities_from(path: &Path) -> Vec<PrayerCity> {
 
 pub fn save_cached_cities(cities: &[PrayerCity]) -> Result<(), String> {
     write_json_pretty(&cities_cache_path(), cities)
+}
+
+/// Satu entri konten Ayat Hari Ini untuk kartu Dashboard (100% offline).
+#[derive(Debug, Clone, Copy)]
+pub struct DailyVerse {
+    pub reference: &'static str,
+    pub text: &'static str,
+    pub topic: &'static str,
+}
+
+/// Koleksi terjemahan ayat Al-Qur'an pilihan (ringkas, bertema ilmu, waktu, sholat, akhlak).
+pub const DAILY_VERSES: &[DailyVerse] = &[
+    DailyVerse {
+        reference: "QS. Al-Insyirah [94]: 5-6",
+        text: "Maka sesungguhnya beserta kesulitan ada kemudahan. Sesungguhnya beserta kesulitan itu ada kemudahan.",
+        topic: "Kemudahan setelah kesulitan",
+    },
+    DailyVerse {
+        reference: "QS. Al-Mujadalah [58]: 11",
+        text: "Allah akan mengangkat derajat orang-orang yang beriman di antaramu dan orang-orang yang diberi ilmu beberapa derajat.",
+        topic: "Keutamaan menuntut ilmu",
+    },
+    DailyVerse {
+        reference: "QS. Al-'Ashr [103]: 1-3",
+        text: "Demi masa. Sungguh, manusia berada dalam kerugian, kecuali orang-orang yang beriman dan mengerjakan kebajikan serta saling menasihati untuk kebenaran dan kesabaran.",
+        topic: "Menghargai waktu",
+    },
+    DailyVerse {
+        reference: "QS. Thaha [20]: 114",
+        text: "Dan katakanlah: Ya Tuhanku, tambahkanlah kepadaku ilmu pengetahuan.",
+        topic: "Doa memohon tambahan ilmu",
+    },
+    DailyVerse {
+        reference: "QS. Al-Baqarah [2]: 153",
+        text: "Wahai orang-orang yang beriman, mohonlah pertolongan kepada Allah dengan sabar dan sholat. Sungguh, Allah beserta orang-orang yang sabar.",
+        topic: "Sabar dan menjaga sholat",
+    },
+    DailyVerse {
+        reference: "QS. Ibrahim [14]: 7",
+        text: "Sesungguhnya jika kamu bersyukur, niscaya Aku akan menambah nikmat kepadamu.",
+        topic: "Bersyukur atas nikmat",
+    },
+    DailyVerse {
+        reference: "QS. Al-Baqarah [2]: 286",
+        text: "Allah tidak membebani seseorang melainkan sesuai dengan kesanggupannya.",
+        topic: "Rahmat dan kesanggupan manusia",
+    },
+    DailyVerse {
+        reference: "QS. Al-Ma'idah [5]: 2",
+        text: "Dan tolong-menolonglah kamu dalam mengerjakan kebajikan dan takwa, dan jangan tolong-menolong dalam berbuat dosa dan permusuhan.",
+        topic: "Tolong-menolong dalam kebaikan",
+    },
+    DailyVerse {
+        reference: "QS. Ar-Ra'd [13]: 28",
+        text: "Ingatlah, hanya dengan mengingat Allah hati menjadi tenteram.",
+        topic: "Ketenangan hati dengan dzikir",
+    },
+    DailyVerse {
+        reference: "QS. Al-'Ankabut [29]: 45",
+        text: "Dirikanlah sholat. Sesungguhnya sholat itu mencegah dari perbuatan keji dan mungkar.",
+        topic: "Keutamaan mendirikan sholat",
+    },
+    DailyVerse {
+        reference: "QS. Al-Isra' [17]: 23",
+        text: "Dan Tuhanmu telah memerintahkan agar kamu jangan menyembah selain Dia dan hendaklah berbuat baik kepada ibu bapak.",
+        topic: "Berbakti kepada orang tua",
+    },
+    DailyVerse {
+        reference: "QS. Az-Zumar [39]: 9",
+        text: "Katakanlah: Apakah sama orang-orang yang mengetahui dengan orang-orang yang tidak mengetahui? Sebenarnya hanya orang yang berakal sehat yang dapat menerima pelajaran.",
+        topic: "Kemuliaan orang berilmu",
+    },
+    DailyVerse {
+        reference: "QS. An-Nahl [16]: 97",
+        text: "Barang siapa mengerjakan kebajikan, baik laki-laki maupun perempuan dalam keadaan beriman, maka pasti akan Kami berikan kepadanya kehidupan yang baik.",
+        topic: "Buah amal kebajikan",
+    },
+    DailyVerse {
+        reference: "QS. Al-Hujurat [49]: 13",
+        text: "Sesungguhnya yang paling mulia di antara kamu di sisi Allah ialah orang yang paling bertakwa.",
+        topic: "Kemuliaan ketakwaan",
+    },
+    DailyVerse {
+        reference: "QS. Al-Baqarah [2]: 152",
+        text: "Maka ingatlah kepada-Ku, Aku pun akan ingat kepadamu. Bersyukurlah kepada-Ku, dan janganlah kamu ingkar kepada-Ku.",
+        topic: "Mengingat Allah dan bersyukur",
+    },
+    DailyVerse {
+        reference: "QS. Ali 'Imran [3]: 159",
+        text: "Maka berkat rahmat Allah engkau berlaku lemah lembut terhadap mereka. Apabila engkau telah membulatkan tekad, maka bertawakallah kepada Allah.",
+        topic: "Lemah lembut dan tawakal",
+    },
+    DailyVerse {
+        reference: "QS. Luqman [31]: 17",
+        text: "Wahai anakku, laksanakanlah sholat dan suruhlah manusia berbuat yang makruf dan cegahlah dari yang mungkar serta bersabarlah terhadap apa yang menimpamu.",
+        topic: "Nasihat Luqman kepada anaknya",
+    },
+    DailyVerse {
+        reference: "QS. Al-Hasyr [59]: 18",
+        text: "Wahai orang-orang yang beriman, bertakwalah kepada Allah dan hendaklah setiap orang memperhatikan apa yang telah diperbuatnya untuk hari esok.",
+        topic: "Muhasabah untuk hari esok",
+    },
+    DailyVerse {
+        reference: "QS. At-Talaq [65]: 2-3",
+        text: "Barang siapa bertakwa kepada Allah niscaya Dia akan membukakan jalan keluar baginya, dan memberinya rezeki dari arah yang tidak disangka-sangkanya.",
+        topic: "Jalan keluar bagi orang bertakwa",
+    },
+    DailyVerse {
+        reference: "QS. Al-Furqan [25]: 63",
+        text: "Adapun hamba-hamba Tuhan Yang Maha Pengasih itu adalah orang-orang yang berjalan di bumi dengan rendah hati.",
+        topic: "Sikap rendah hati",
+    },
+    DailyVerse {
+        reference: "QS. Fushshilat [41]: 34",
+        text: "Tolaklah kejahatan itu dengan cara yang lebih baik, sehingga orang yang ada rasa permusuhan antara kamu dan dia akan seperti teman yang setia.",
+        topic: "Membalas keburukan dengan kebaikan",
+    },
+    DailyVerse {
+        reference: "QS. Al-Baqarah [2]: 186",
+        text: "Apabila hamba-hamba-Ku bertanya kepadamu tentang Aku, maka sesungguhnya Aku dekat. Aku kabulkan permohonan orang yang berdoa apabila dia berdoa kepada-Ku.",
+        topic: "Kedekatan Allah dan doa",
+    },
+    DailyVerse {
+        reference: "QS. An-Nisa' [4]: 58",
+        text: "Sungguh, Allah menyuruhmu menyampaikan amanat kepada yang berhak menerimanya, dan apabila kamu menetapkan hukum di antara manusia hendaknya kamu menetapkannya dengan adil.",
+        topic: "Menjaga amanah dan keadilan",
+    },
+    DailyVerse {
+        reference: "QS. Al-Baqarah [2]: 261",
+        text: "Perumpamaan orang yang menginfakkan hartanya di jalan Allah seperti sebutir biji yang menumbuhkan tujuh tangkai, pada setiap tangkai ada seratus biji.",
+        topic: "Keberkahan berbagi",
+    },
+];
+
+/// Ambil Ayat Hari Ini berdasarkan tanggal lokal + offset navigasi opsional (`‹` / `›`).
+pub fn daily_verse_for(date: NaiveDate, offset: isize) -> &'static DailyVerse {
+    let len = DAILY_VERSES.len() as isize;
+    let base = (date.year() as isize * 366 + date.ordinal0() as isize) + offset;
+    let idx = base.rem_euclid(len) as usize;
+    &DAILY_VERSES[idx]
 }
 
 /// Filter daftar kota berdasarkan kata kunci (nama lokasi atau ID, case-insensitive).
@@ -1249,6 +1389,18 @@ mod tests {
         assert_eq!(filter_cities(&cities, "depok")[0].id, "1225");
         assert_eq!(filter_cities(&cities, "1301")[0].lokasi, "KOTA JAKARTA");
         assert!(filter_cities(&cities, "surabaya").is_empty());
+    }
+
+    #[test]
+    fn daily_verses_rotate_deterministically_and_handle_negative_offset() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let v1 = daily_verse_for(d1, 0);
+        let v2 = daily_verse_for(d2, 0);
+        assert!(!v1.reference.is_empty() && !v1.text.is_empty());
+        assert_ne!(v1.reference, v2.reference);
+        assert_eq!(daily_verse_for(d1, 1).reference, v2.reference);
+        assert_eq!(daily_verse_for(d2, -1).reference, v1.reference);
     }
 
     #[test]

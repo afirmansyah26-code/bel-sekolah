@@ -6,13 +6,13 @@
 //! - `Tanggal Khusus`: format tanggal Indonesia (`DD-MM-YYYY`) dengan pratinjau langsung.
 //! - `Pengaturan`: 4 kartu Material 2 kolom dengan lebar dan tepi sejajar presisi.
 
-use crate::prayer::{self, PrayerSyncStatus};
+use crate::prayer::{self, PrayerName, PrayerSyncStatus};
 use crate::schedule::{
     Alarm, Days, Schedule, SpecialDate, SpecialDateMode, Template, TEMPLATE_PRESETS,
 };
 use crate::theme::{self, PaletteTokens, ThemeFont, ThemeMode, ThemePalette};
 use crate::{AppTab, BelApp, PendingDelete};
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Weekday};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Order, Pos2, RichText, Stroke, Vec2};
 
 impl BelApp {
@@ -46,9 +46,9 @@ impl BelApp {
         egui::CentralPanel::default()
             .frame(central_frame)
             .show(ctx, |ui| match self.active_tab {
+                AppTab::Dashboard => self.draw_dashboard_view(ctx, ui, &tokens),
                 AppTab::Schedule => self.draw_schedule_view(ui, &tokens),
                 AppTab::Prayer => self.draw_prayer_view(ctx, ui, &tokens),
-                AppTab::Dashboard => self.draw_dashboard_view(ui, &tokens),
                 AppTab::SpecialDates => self.draw_special_dates_view(ui, &tokens),
                 AppTab::Settings => self.draw_settings_view(ctx, ui, &tokens),
             });
@@ -160,6 +160,21 @@ impl BelApp {
 
                 if theme::sidebar_nav_item(
                     ui,
+                    "Dashboard",
+                    None,
+                    self.active_tab == AppTab::Dashboard,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::Dashboard {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::Dashboard;
+                    self.editing = false;
+                }
+                if theme::sidebar_nav_item(
+                    ui,
                     "Jadwal Bel",
                     None,
                     self.active_tab == AppTab::Schedule,
@@ -189,21 +204,6 @@ impl BelApp {
                     if self.prayer_cities.is_empty() && !self.prayer_cities_loading {
                         self.trigger_prayer_cities_fetch(ctx.clone());
                     }
-                }
-                if theme::sidebar_nav_item(
-                    ui,
-                    "Jam Besar",
-                    None,
-                    self.active_tab == AppTab::Dashboard,
-                    tokens,
-                )
-                .clicked()
-                {
-                    if self.active_tab != AppTab::Dashboard {
-                        self.status.clear();
-                    }
-                    self.active_tab = AppTab::Dashboard;
-                    self.editing = false;
                 }
                 if theme::sidebar_nav_item(
                     ui,
@@ -1151,21 +1151,37 @@ impl BelApp {
         });
     }
 
-    /// Halaman 2: `Jam Besar` (tampilan jarak jauh + tombol Mode Fokus).
-    fn draw_dashboard_view(&mut self, ui: &mut egui::Ui, tokens: &PaletteTokens) {
+    /// Halaman 1: `Dashboard` (jam besar, 2 kolom Bel & Jadwal Berikutnya,
+    /// dilanjutkan kartu Jadwal Sholat di kiri + Ayat Hari Ini & Informasi di kanan).
+    fn draw_dashboard_view(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        tokens: &PaletteTokens,
+    ) {
         let now = Local::now();
+        let today = now.date_naive();
         let next = self
             .schedule
-            .next_alarms_with_special(3, &self.special_dates);
+            .next_alarms_with_special(4, &self.special_dates);
         let paused = self.is_paused_today();
         let today_special = self
             .special_dates
-            .find_for_date(now.date_naive())
+            .find_for_date(today)
             .map(|e| e.summary());
 
+        let active_cache = self
+            .prayer_cache
+            .as_ref()
+            .filter(|c| c.matches_city(&self.prayer_config.city_id))
+            .cloned();
+        let today_prayer = active_cache.as_ref().and_then(|c| c.for_date(today)).cloned();
+        let next_prayer = active_cache.as_ref().and_then(|c| c.next_prayer(now));
+
+        // --- Header atas ---
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Jam Besar")
+                RichText::new("Dashboard")
                     .size(16.0)
                     .strong()
                     .color(tokens.on_surface_variant),
@@ -1198,202 +1214,858 @@ impl BelApp {
             });
         });
 
-        ui.vertical_centered(|ui| {
-            ui.add_space(16.0);
-            ui.label(
-                RichText::new(format_tanggal_id(&now))
-                    .size(20.0)
-                    .color(tokens.on_surface_variant),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(now.format("%H:%M:%S").to_string())
-                    .monospace()
-                    .strong()
-                    .size(82.0)
-                    .color(tokens.on_surface),
-            );
+        ui.add_space(6.0);
 
-            if paused {
-                ui.add_space(8.0);
+        let mut goto_schedule = false;
+        let mut goto_prayer = false;
+        let mut cancel_pause = false;
+        let mut verse_delta: isize = 0;
+
+        egui::ScrollArea::vertical()
+            .id_salt("dashboard_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let avail_w = (ui.available_width() - 4.0).max(520.0);
+                let content_w = avail_w.min(1140.0);
+                let side_pad = ((avail_w - content_w) / 2.0).max(0.0);
+
                 ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - 280.0).max(0.0) / 2.0);
-                    theme::status_chip(
-                        ui,
-                        "Jeda hari ini aktif",
-                        tokens.warning_container,
-                        tokens.on_warning_container,
-                    );
-                    if ui
-                        .add(theme::warning_button("Hentikan Jeda", tokens))
-                        .clicked()
-                    {
-                        self.cancel_pause_today();
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
                     }
-                });
-            } else if let Some(summary) = today_special {
-                ui.add_space(6.0);
-                theme::status_chip(
-                    ui,
-                    &format!("Tanggal Khusus Hari Ini: {summary}"),
-                    tokens.warning_container,
-                    tokens.on_warning_container,
-                );
-            }
 
-            ui.add_space(22.0);
+                    ui.vertical(|ui| {
+                        ui.set_min_width(content_w);
+                        ui.set_max_width(content_w);
 
-            theme::tonal_card_frame(tokens, 12)
-                .inner_margin(Margin::symmetric(28, 20))
-                .show(ui, |ui| {
-                    ui.set_min_width(460.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("Bel Berikutnya")
-                                .size(12.5)
-                                .strong()
-                                .color(tokens.on_surface_variant),
-                        );
-                        ui.add_space(6.0);
-                        if paused {
+                        // === BLOK JAM BESAR ===
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(if self.dashboard_focus_mode { 10.0 } else { 4.0 });
                             ui.label(
-                                RichText::new("Bel otomatis dijeda sampai besok pagi.")
-                                    .size(19.0)
-                                    .color(tokens.on_surface),
-                            );
-                        } else if let Some((when, name, time)) = next.first() {
-                            let secs = (*when - now).num_seconds().max(0);
-                            let countdown = format_countdown(secs);
-                            ui.label(
-                                RichText::new(format!("{name}  |  {time}"))
-                                    .strong()
-                                    .size(26.0)
-                                    .color(tokens.on_surface),
-                            );
-                            ui.add_space(6.0);
-                            let cd_color = if secs <= 300 {
-                                tokens.warning
-                            } else {
-                                tokens.primary
-                            };
-                            ui.label(
-                                RichText::new(format!("Dalam {countdown}"))
-                                    .monospace()
-                                    .strong()
-                                    .size(26.0)
-                                    .color(cd_color),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {}",
-                                    format_tanggal_id(when),
-                                    when.format("%H:%M")
-                                ))
-                                .size(13.0)
-                                .color(tokens.on_surface_variant),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("Tidak ada jadwal bel aktif.")
-                                    .size(18.0)
+                                RichText::new(format_tanggal_id(&now))
+                                    .size(if self.dashboard_focus_mode { 19.0 } else { 16.5 })
                                     .color(tokens.on_surface_variant),
                             );
-                        }
-                    });
-                });
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(now.format("%H:%M:%S").to_string())
+                                    .monospace()
+                                    .strong()
+                                    .size(if self.dashboard_focus_mode { 76.0 } else { 62.0 })
+                                    .color(tokens.on_surface),
+                            );
 
-            if !paused && next.len() > 1 {
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new("Jadwal berikutnya")
-                        .size(12.0)
-                        .color(tokens.on_surface_variant),
-                );
-                ui.add_space(4.0);
-                for (when, name, _) in next.iter().skip(1) {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  |  {}",
-                            when.format("%d/%m/%Y %H:%M"),
-                            name
-                        ))
-                        .size(14.5)
-                        .color(tokens.on_surface),
-                    );
-                }
-            }
+                            if paused {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space((content_w - 260.0).max(0.0) / 2.0);
+                                    theme::status_chip(
+                                        ui,
+                                        "Jeda hari ini aktif",
+                                        tokens.warning_container,
+                                        tokens.on_warning_container,
+                                    );
+                                    if ui
+                                        .add(theme::warning_button("Hentikan Jeda", tokens))
+                                        .clicked()
+                                    {
+                                        cancel_pause = true;
+                                    }
+                                });
+                            } else if let Some(ref summary) = today_special {
+                                ui.add_space(4.0);
+                                theme::status_chip(
+                                    ui,
+                                    &format!("Tanggal Khusus Hari Ini: {summary}"),
+                                    tokens.warning_container,
+                                    tokens.on_warning_container,
+                                );
+                            }
+                        });
 
-            // Ringkasan jadwal sholat hari ini di Dashboard
-            if let Some(cache) = self
-                .prayer_cache
-                .as_ref()
-                .filter(|c| c.matches_city(&self.prayer_config.city_id))
-            {
-                let next_p = cache.next_prayer(now);
-                let today_p = cache.for_date(now.date_naive());
-                if next_p.is_some() || today_p.is_some() {
-                    ui.add_space(14.0);
-                    theme::tonal_card_frame(tokens, 10)
-                        .inner_margin(Margin::symmetric(20, 10))
-                        .show(ui, |ui| {
-                            ui.set_min_width(460.0);
-                            ui.vertical_centered(|ui| {
-                                if let Some(np) = next_p {
-                                    let secs = (np.when - now).num_seconds().max(0);
-                                    let cd = format_countdown(secs);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Sholat berikutnya: {} {}  (dalam {cd})",
-                                            np.name.label(),
-                                            np.time_str
-                                        ))
-                                        .strong()
-                                        .size(14.5)
-                                        .color(tokens.primary),
-                                    );
-                                }
-                                if let Some(tp) = today_p {
-                                    ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}  |  Subuh {}  •  Dzuhur {}  •  Ashar {}  •  Maghrib {}  •  Isya {}",
-                                            cache.city_name,
-                                            tp.subuh,
-                                            tp.dzuhur,
-                                            tp.ashar,
-                                            tp.maghrib,
-                                            tp.isya
-                                        ))
-                                        .size(12.0)
-                                        .color(tokens.on_surface_variant),
-                                    );
-                                }
+                        ui.add_space(14.0);
+
+                        // === BARIS 1: 2 KOLOM SEJAJAR (Bel Berikutnya | Jadwal Berikutnya) ===
+                        let gap = 14.0;
+                        let half_w = (content_w - gap) / 2.0;
+                        let row1_inner_w = (half_w - 32.0).max(200.0);
+                        let row1_min_h = 128.0;
+
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+
+                            // --- Kolom 1 Kiri: Kartu Bel Berikutnya ---
+                            ui.vertical(|ui| {
+                                ui.set_min_width(half_w);
+                                ui.set_max_width(half_w);
+                                theme::tonal_card_frame(tokens, 12)
+                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(row1_inner_w);
+                                        ui.set_max_width(row1_inner_w);
+                                        ui.set_min_height(row1_min_h);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Bel Berikutnya")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if paused {
+                                                        theme::status_chip(
+                                                            ui,
+                                                            "Dijeda",
+                                                            tokens.warning_container,
+                                                            tokens.on_warning_container,
+                                                        );
+                                                    } else if let Some((when, _, _)) = next.first()
+                                                    {
+                                                        let day_lbl = if when.date_naive() == today
+                                                        {
+                                                            "Hari ini"
+                                                        } else {
+                                                            "Berikutnya"
+                                                        };
+                                                        theme::status_chip(
+                                                            ui,
+                                                            day_lbl,
+                                                            tokens.primary_container,
+                                                            tokens.on_primary_container,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(8.0);
+
+                                        if paused {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Bel otomatis dijeda sampai besok pagi.",
+                                                )
+                                                .size(16.0)
+                                                .strong()
+                                                .color(tokens.on_surface),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "Bel manual, Bel Darurat, dan adzan tetap aktif.",
+                                                )
+                                                .size(12.0)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                        } else if let Some((when, name, time)) = next.first() {
+                                            let secs = (*when - now).num_seconds().max(0);
+                                            let countdown = format_countdown(secs);
+                                            let cd_color = if secs <= 300 {
+                                                tokens.warning
+                                            } else {
+                                                tokens.primary
+                                            };
+
+                                            ui.label(
+                                                RichText::new(format!("{name}  |  {time}"))
+                                                    .strong()
+                                                    .size(21.0)
+                                                    .color(tokens.on_surface),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(format!("Dalam {countdown}"))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(22.0)
+                                                    .color(cd_color),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    format_tanggal_id(when),
+                                                    when.format("%H:%M")
+                                                ))
+                                                .size(12.0)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("Tidak ada jadwal bel aktif.")
+                                                    .size(15.5)
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                        }
+                                    });
+                            });
+
+                            ui.add_space(gap);
+
+                            // --- Kolom 1 Kanan: Kartu Jadwal Berikutnya ---
+                            ui.vertical(|ui| {
+                                ui.set_min_width(half_w);
+                                ui.set_max_width(half_w);
+                                theme::card_frame(tokens)
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(row1_inner_w);
+                                        ui.set_max_width(row1_inner_w);
+                                        ui.set_min_height(row1_min_h);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Jadwal Berikutnya")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(theme::row_pill_button(
+                                                            "Kelola", false, false, tokens,
+                                                        ))
+                                                        .on_hover_text("Buka halaman Jadwal Bel")
+                                                        .clicked()
+                                                    {
+                                                        goto_schedule = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(8.0);
+
+                                        if paused {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Antrean bel dijeda untuk hari ini.",
+                                                )
+                                                .size(13.0)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                        } else if next.len() <= 1 {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Tidak ada jadwal bel lanjutan lainnya.",
+                                                )
+                                                .size(13.0)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                        } else {
+                                            let upcoming: Vec<_> =
+                                                next.iter().skip(1).take(3).collect();
+                                            let total_u = upcoming.len();
+                                            for (idx, (when, name, time)) in
+                                                upcoming.into_iter().enumerate()
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    Frame::new()
+                                                        .fill(tokens.primary_container)
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .inner_margin(Margin::symmetric(8, 3))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(time.as_str())
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .size(12.5)
+                                                                    .color(
+                                                                        tokens
+                                                                            .on_primary_container,
+                                                                    ),
+                                                            );
+                                                        });
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        RichText::new(truncate_chars(name, 26))
+                                                            .strong()
+                                                            .size(13.5)
+                                                            .color(tokens.on_surface),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    when.format("%d/%m/%Y")
+                                                                        .to_string(),
+                                                                )
+                                                                .size(11.5)
+                                                                .color(tokens.on_surface_variant),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                                if idx + 1 < total_u {
+                                                    ui.add_space(5.0);
+                                                    theme::paint_hairline(ui, tokens.row_rule);
+                                                    ui.add_space(5.0);
+                                                }
+                                            }
+                                        }
+                                    });
                             });
                         });
-                }
-            }
 
-            if !self.audio.has_output() || !self.system_warnings.is_empty() {
-                ui.add_space(16.0);
-                if !self.audio.has_output() {
-                    ui.label(
-                        RichText::new(
-                            "Peringatan: Tidak ada output audio terdeteksi. Cek speaker / volume Windows.",
-                        )
-                        .strong()
-                        .color(tokens.error),
-                    );
-                }
-                for warn in &self.system_warnings {
-                    ui.label(
-                        RichText::new(format!("Peringatan: {warn}"))
-                            .strong()
-                            .color(tokens.error),
-                    );
-                }
+                        ui.add_space(14.0);
+
+                        // === BARIS 2: KIRI = Jadwal Sholat, KANAN = Ayat Hari Ini & Informasi ===
+                        let left_w = ((content_w - gap) * 0.46).clamp(280.0, 480.0);
+                        let right_w = (content_w - gap - left_w).max(260.0);
+                        let left_inner_w = (left_w - 32.0).max(230.0);
+                        let right_inner_w = (right_w - 32.0).max(220.0);
+
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+
+                            // --- Kolom 2 Kiri: Kartu Jadwal Sholat ---
+                            ui.vertical(|ui| {
+                                ui.set_min_width(left_w);
+                                ui.set_max_width(left_w);
+
+                                theme::card_frame(tokens)
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(left_inner_w);
+                                        ui.set_max_width(left_inner_w);
+                                        ui.set_min_height(264.0);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Jadwal Sholat")
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    theme::status_chip(
+                                                        ui,
+                                                        &self.prayer_config.city_name,
+                                                        tokens.surface_container_high,
+                                                        tokens.on_surface,
+                                                    );
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(10.0);
+
+                                        if let Some(ref tp) = today_prayer {
+                                            let w_col_name = (left_inner_w * 0.36).max(82.0);
+                                            let w_col_time = (left_inner_w * 0.24).max(60.0);
+                                            let w_col_status =
+                                                (left_inner_w - w_col_name - w_col_time).max(76.0);
+
+                                            // Header kolom bergaya papan jadwal sholat rapi
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 0.0;
+                                                table_cell(
+                                                    ui,
+                                                    w_col_name,
+                                                    20.0,
+                                                    Align::Min,
+                                                    false,
+                                                    tokens,
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new("SHOLAT")
+                                                                .size(10.5)
+                                                                .strong()
+                                                                .color(tokens.on_surface_variant),
+                                                        );
+                                                    },
+                                                );
+                                                table_cell(
+                                                    ui,
+                                                    w_col_time,
+                                                    20.0,
+                                                    Align::Center,
+                                                    false,
+                                                    tokens,
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new("ADZAN")
+                                                                .size(10.5)
+                                                                .strong()
+                                                                .color(tokens.on_surface_variant),
+                                                        );
+                                                    },
+                                                );
+                                                table_cell(
+                                                    ui,
+                                                    w_col_status,
+                                                    20.0,
+                                                    Align::Max,
+                                                    false,
+                                                    tokens,
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new("STATUS")
+                                                                .size(10.5)
+                                                                .strong()
+                                                                .color(tokens.on_surface_variant),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+
+                                            for (idx, pname) in
+                                                PrayerName::ALL.into_iter().enumerate()
+                                            {
+                                                let time_str = tp.time_for(pname);
+                                                let p_dt = tp.parsed_time_for(pname).and_then(|t| {
+                                                    Local
+                                                        .from_local_datetime(&today.and_time(t))
+                                                        .single()
+                                                });
+                                                let is_next = next_prayer.as_ref().is_some_and(
+                                                    |np| {
+                                                        np.when.date_naive() == today
+                                                            && np.name == pname
+                                                    },
+                                                );
+                                                let is_past =
+                                                    !is_next && p_dt.is_some_and(|dt| dt <= now);
+
+                                                let row_fill = if is_next {
+                                                    tokens.primary_container
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                };
+                                                let row_stroke = if is_next {
+                                                    Stroke::new(1.0_f32, tokens.primary)
+                                                } else {
+                                                    Stroke::NONE
+                                                };
+                                                let name_fg = if is_next {
+                                                    tokens.on_primary_container
+                                                } else if is_past {
+                                                    tokens.outline
+                                                } else {
+                                                    tokens.on_surface
+                                                };
+                                                let time_fg = if is_next {
+                                                    tokens.primary
+                                                } else if is_past {
+                                                    tokens.outline
+                                                } else {
+                                                    tokens.on_surface
+                                                };
+
+                                                let status_text = if is_next {
+                                                    if let Some(ref np) = next_prayer {
+                                                        let s =
+                                                            (np.when - now).num_seconds().max(0);
+                                                        format!("Dalam {}", format_countdown(s))
+                                                    } else {
+                                                        "Berikutnya".to_string()
+                                                    }
+                                                } else if is_past {
+                                                    "Selesai".to_string()
+                                                } else if self.prayer_config.adzan_enabled
+                                                    && self
+                                                        .prayer_config
+                                                        .per_prayer
+                                                        .is_enabled(pname)
+                                                {
+                                                    "Adzan".to_string()
+                                                } else {
+                                                    "Nonaktif".to_string()
+                                                };
+                                                let status_fg = if is_next {
+                                                    tokens.on_primary_container
+                                                } else if is_past {
+                                                    tokens.outline
+                                                } else {
+                                                    tokens.on_surface_variant
+                                                };
+
+                                                Frame::new()
+                                                    .fill(row_fill)
+                                                    .stroke(row_stroke)
+                                                    .corner_radius(CornerRadius::same(10))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                                            table_cell(
+                                                                ui,
+                                                                w_col_name,
+                                                                36.0,
+                                                                Align::Min,
+                                                                false,
+                                                                tokens,
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(
+                                                                            pname
+                                                                                .label()
+                                                                                .to_uppercase(),
+                                                                        )
+                                                                        .size(13.0)
+                                                                        .strong()
+                                                                        .color(name_fg),
+                                                                    );
+                                                                },
+                                                            );
+                                                            table_cell(
+                                                                ui,
+                                                                w_col_time,
+                                                                36.0,
+                                                                Align::Center,
+                                                                false,
+                                                                tokens,
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(time_str)
+                                                                            .monospace()
+                                                                            .strong()
+                                                                            .size(if is_next {
+                                                                                16.0
+                                                                            } else {
+                                                                                14.5
+                                                                            })
+                                                                            .color(time_fg),
+                                                                    );
+                                                                },
+                                                            );
+                                                            table_cell(
+                                                                ui,
+                                                                w_col_status,
+                                                                36.0,
+                                                                Align::Max,
+                                                                false,
+                                                                tokens,
+                                                                |ui| {
+                                                                    let mut rt =
+                                                                        RichText::new(&status_text)
+                                                                            .size(if is_next {
+                                                                                12.0
+                                                                            } else {
+                                                                                11.5
+                                                                            })
+                                                                            .color(status_fg);
+                                                                    if is_next {
+                                                                        rt = rt.monospace().strong();
+                                                                    }
+                                                                    ui.label(rt);
+                                                                },
+                                                            );
+                                                        });
+                                                    });
+
+                                                if idx < 4 && !is_next {
+                                                    theme::paint_hairline(ui, tokens.row_rule);
+                                                }
+                                            }
+
+                                            ui.add_space(8.0);
+                                            theme::paint_hairline(ui, tokens.outline_variant);
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Imsak {}  •  Terbit {}  •  Dhuha {}",
+                                                        tp.imsak, tp.terbit, tp.dhuha
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(tokens.on_surface_variant),
+                                                );
+                                            });
+                                        } else {
+                                            ui.add_space(16.0);
+                                            ui.label(
+                                                RichText::new(if self.is_prayer_fetching() {
+                                                    "Sedang memuat jadwal sholat..."
+                                                } else {
+                                                    "Jadwal sholat hari ini belum tersedia."
+                                                })
+                                                .size(13.0)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                            ui.add_space(10.0);
+                                            if ui
+                                                .add(theme::tonal_button(
+                                                    "Buka Jadwal Sholat",
+                                                    tokens,
+                                                ))
+                                                .clicked()
+                                            {
+                                                goto_prayer = true;
+                                            }
+                                        }
+                                    });
+                            });
+
+                            ui.add_space(gap);
+
+                            // --- Kolom 2 Kanan: Ayat Hari Ini + Informasi Hari Ini ---
+                            ui.vertical(|ui| {
+                                ui.set_min_width(right_w);
+                                ui.set_max_width(right_w);
+
+                                // Kartu 2A: Ayat Hari Ini
+                                let verse =
+                                    prayer::daily_verse_for(today, self.dashboard_verse_offset);
+                                theme::tonal_card_frame(tokens, 14)
+                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(right_inner_w);
+                                        ui.set_max_width(right_inner_w);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Ayat Hari Ini")
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(theme::row_pill_button(
+                                                            ">", false, false, tokens,
+                                                        ))
+                                                        .on_hover_text("Ayat berikutnya")
+                                                        .clicked()
+                                                    {
+                                                        verse_delta = 1;
+                                                    }
+                                                    if ui
+                                                        .add(theme::row_pill_button(
+                                                            "<", false, false, tokens,
+                                                        ))
+                                                        .on_hover_text("Ayat sebelumnya")
+                                                        .clicked()
+                                                    {
+                                                        verse_delta = -1;
+                                                    }
+                                                    ui.add_space(4.0);
+                                                    theme::status_chip(
+                                                        ui,
+                                                        verse.reference,
+                                                        tokens.primary_container,
+                                                        tokens.on_primary_container,
+                                                    );
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(10.0);
+
+                                        // Blok kutipan dengan garis aksen vertikal kiri 3 px
+                                        let quote_resp = ui.horizontal_top(|ui| {
+                                            ui.add_space(12.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_max_width((right_inner_w - 16.0).max(160.0));
+                                                ui.label(
+                                                    RichText::new(format!("\"{}\"", verse.text))
+                                                        .size(13.5)
+                                                        .color(tokens.on_surface),
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Tema: {}",
+                                                        verse.topic
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(tokens.on_surface_variant),
+                                                );
+                                            });
+                                        });
+                                        let qrect = quote_resp.response.rect;
+                                        ui.painter().rect_filled(
+                                            egui::Rect::from_min_max(
+                                                Pos2::new(qrect.left(), qrect.top() + 2.0),
+                                                Pos2::new(
+                                                    qrect.left() + 3.0,
+                                                    qrect.bottom() - 2.0,
+                                                ),
+                                            ),
+                                            CornerRadius::same(2),
+                                            tokens.primary,
+                                        );
+                                    });
+
+                                ui.add_space(12.0);
+
+                                // Kartu 2B: Informasi Lainnya (Ringkasan Sistem & Aktivitas)
+                                let has_alert =
+                                    !self.audio.has_output() || !self.system_warnings.is_empty();
+                                let enabled_alarms =
+                                    self.schedule.alarms.iter().filter(|a| a.enabled).count();
+                                let total_alarms = self.schedule.alarms.len();
+                                let adzan_active_count = PrayerName::ALL
+                                    .into_iter()
+                                    .filter(|&p| self.prayer_config.per_prayer.is_enabled(p))
+                                    .count();
+
+                                theme::card_frame(tokens)
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::symmetric(16, 12))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(right_inner_w);
+                                        ui.set_max_width(right_inner_w);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Informasi Hari Ini")
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(tokens.on_surface),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if has_alert {
+                                                        theme::status_chip(
+                                                            ui,
+                                                            "Perlu Perhatian",
+                                                            tokens.warning_container,
+                                                            tokens.on_warning_container,
+                                                        );
+                                                    } else {
+                                                        theme::status_chip(
+                                                            ui,
+                                                            "Sistem Normal",
+                                                            tokens.primary_container,
+                                                            tokens.on_primary_container,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(8.0);
+
+                                        // Baris info 1: Bel Sekolah
+                                        let bell_info = if paused {
+                                            "Dijeda sampai besok pagi".to_string()
+                                        } else if let Some(ref sp) = today_special {
+                                            format!("{enabled_alarms}/{total_alarms} aktif  |  Khusus: {sp}")
+                                        } else {
+                                            format!("{enabled_alarms}/{total_alarms} alarm aktif (jadwal rutin)")
+                                        };
+                                        dashboard_info_row(
+                                            ui,
+                                            "Bel Sekolah",
+                                            &bell_info,
+                                            tokens.on_surface,
+                                            tokens,
+                                        );
+                                        theme::paint_hairline(ui, tokens.row_rule);
+
+                                        // Baris info 2: Alarm Adzan & sumber jadwal
+                                        let adzan_info = if !self.prayer_config.adzan_enabled {
+                                            format!(
+                                                "Nonaktif  |  {}",
+                                                self.prayer_config.city_name
+                                            )
+                                        } else {
+                                            let sync_note = match &self.prayer_sync_status {
+                                                PrayerSyncStatus::OfflineCache { .. } => {
+                                                    " (Offline - cache)"
+                                                }
+                                                PrayerSyncStatus::Error(_) => " (Belum dimuat)",
+                                                _ => "",
+                                            };
+                                            format!(
+                                                "Aktif ({adzan_active_count}/5 waktu)  |  {}{sync_note}",
+                                                self.prayer_config.city_name
+                                            )
+                                        };
+                                        dashboard_info_row(
+                                            ui,
+                                            "Alarm Adzan",
+                                            &adzan_info,
+                                            tokens.on_surface,
+                                            tokens,
+                                        );
+                                        theme::paint_hairline(ui, tokens.row_rule);
+
+                                        // Baris info 3: Speaker & peringatan sistem
+                                        if !self.audio.has_output() {
+                                            dashboard_info_row(
+                                                ui,
+                                                "Audio",
+                                                "Output speaker tidak terdeteksi!",
+                                                tokens.error,
+                                                tokens,
+                                            );
+                                        } else if let Some(first_warn) =
+                                            self.system_warnings.first()
+                                        {
+                                            let extra = if self.system_warnings.len() > 1 {
+                                                format!(" (+{} lainnya)", self.system_warnings.len() - 1)
+                                            } else {
+                                                String::new()
+                                            };
+                                            dashboard_info_row(
+                                                ui,
+                                                "Peringatan",
+                                                &format!(
+                                                    "{}{extra}",
+                                                    truncate_chars(first_warn, 46)
+                                                ),
+                                                tokens.error,
+                                                tokens,
+                                            );
+                                        } else {
+                                            dashboard_info_row(
+                                                ui,
+                                                "Audio & Sistem",
+                                                "Speaker siap, tidak ada bentrok jadwal",
+                                                tokens.on_surface,
+                                                tokens,
+                                            );
+                                        }
+
+                                        // Baris info 4: Catatan aktivitas terakhir
+                                        if let Some(last_log) = self.log_lines.last() {
+                                            theme::paint_hairline(ui, tokens.row_rule);
+                                            dashboard_info_row(
+                                                ui,
+                                                "Terakhir",
+                                                &truncate_chars(last_log, 52),
+                                                tokens.on_surface_variant,
+                                                tokens,
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                    });
+                });
+            });
+
+        if cancel_pause {
+            self.cancel_pause_today();
+        }
+        if verse_delta != 0 {
+            self.dashboard_verse_offset = self.dashboard_verse_offset.saturating_add(verse_delta);
+        }
+        if goto_schedule {
+            self.active_tab = AppTab::Schedule;
+        }
+        if goto_prayer {
+            self.active_tab = AppTab::Prayer;
+            if self.prayer_cities.is_empty() && !self.prayer_cities_loading {
+                self.trigger_prayer_cities_fetch(ctx.clone());
             }
-        });
+        }
     }
 
     /// Halaman 2: `Jadwal Sholat` (8 waktu hari ini, hitung mundur, pemilih kota & pengaturan adzan).
@@ -4243,6 +4915,32 @@ fn draw_modal_scrim(ctx: &egui::Context, tokens: &PaletteTokens) {
             ui.painter()
                 .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(alpha));
         });
+}
+
+/// Baris ringkas kunci-nilai untuk kartu `Informasi Hari Ini` di Dashboard.
+fn dashboard_info_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    value_color: Color32,
+    tokens: &PaletteTokens,
+) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(92.0, 18.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(label)
+                        .size(11.5)
+                        .color(tokens.on_surface_variant),
+                );
+            },
+        );
+        ui.label(RichText::new(value).size(12.0).color(value_color));
+    });
+    ui.add_space(4.0);
 }
 
 /// Sel tabel dengan lebar & tinggi eksak terkunci ke pixel + garis pemisah kolom vertikal.

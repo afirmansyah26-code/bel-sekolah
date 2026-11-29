@@ -40,7 +40,7 @@ Kompilasi pertama kali akan mengunduh dependency crate dari crates.io (butuh kon
 Modul **Jadwal Sholat** bekerja independen dari jadwal bel sekolah (terpisah dari `data/schedule.json`) dan tetap berjalan saat aplikasi berada di system tray.
 
 1. **Melihat Jadwal & Mode Offline:**
-   - Buka tab **Jadwal Sholat** di sidebar untuk melihat 8 waktu hari ini (*Imsak, Subuh, Terbit, Dhuha, Dzuhur, Ashar, Maghrib, Isya*) serta hitung mundur ke sholat berikutnya. Ringkasan sholat berikutnya juga tampil di halaman **Jam Besar**.
+   - Buka tab **Jadwal Sholat** di sidebar untuk melihat 8 waktu hari ini (*Imsak, Subuh, Terbit, Dhuha, Dzuhur, Ashar, Maghrib, Isya*) serta hitung mundur ke sholat berikutnya. Ringkasan jadwal sholat juga tampil langsung di halaman **Dashboard**.
    - Aplikasi otomatis mengunduh jadwal sebulan penuh dari **MyQuran API v2** (dengan cadangan otomatis ke **Kemenag SIHAT** bila MyQuran gagal) dan menyimpannya ke `data/prayer_times.json`.
    - Jika komputer sedang **offline**, aplikasi otomatis memakai jadwal yang tersimpan di cache dan menampilkan status offline beserta waktu pembaruan terakhir — bel sekolah tetap berjalan normal tanpa terganggu.
    - Klik **Perbarui Jadwal** kapan saja untuk mengunduh ulang jadwal bulan berjalan.
@@ -86,7 +86,7 @@ File hasil build berada di `target\release\bel-sekolah.exe` (~6 MB, `windows_sub
 - **Suara Custom & Fallback Aman:** dukungan MP3/WAV per alarm dengan volume masing-masing, otomatis fallback ke beep bawaan bila file suara kosong/hilang/rusak.
 - **Template, Tanggal Khusus & Backup:** 5 preset otomatis (`Normal`, `Upacara Senin`, `Ramadhan`, `Ujian`, `Libur`), penjadwalan tanggal khusus (`DD-MM-YYYY`), serta Backup/Restore JSON.
 - **Jadwal Sholat & Alarm Adzan:** 8 waktu sholat harian dari MyQuran API v2 (cadangan Kemenag SIHAT) dengan cache bulanan offline (`data/prayer_times.json`), pemilih kota se-Indonesia (default `KOTA JAKARTA`), toggle adzan global & per waktu sholat, file audio adzan custom + Tes/Stop Adzan, serta ringkasan di Jam Besar.
-- **Jam Besar & Mode Fokus:** jam digital layar penuh dengan hitung mundur bel berikutnya dan ringkasan sholat berikutnya.
+- **Dashboard & Mode Fokus:** jam digital besar, 2 kolom *Bel Berikutnya* & *Jadwal Berikutnya*, kartu *Jadwal Sholat* hari ini, *Ayat Hari Ini* (berganti otomatis tiap hari), serta ringkasan *Informasi Hari Ini*.
 - **Keamanan & Auto-start:** Kunci PIN untuk mencegah perubahan tak sengaja, serta Auto-start Windows dengan normalisasi direktori kerja otomatis saat PC restart.
 
 ## Struktur Proyek
