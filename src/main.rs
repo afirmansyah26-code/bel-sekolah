@@ -510,19 +510,23 @@ impl BelApp {
         self.trigger_prayer_fetch(ctx);
     }
 
-    /// Putar tes suara adzan (fallback beep + log jika file kosong/hilang).
-    pub fn test_adzan(&mut self) {
-        let sound = self.prayer_config.adzan_sound.clone();
+    /// Putar tes suara adzan umum atau khusus Subuh (fallback beep + log jika file kosong/hilang).
+    pub fn test_adzan(&mut self, is_subuh: bool) {
+        let (label, sound) = if is_subuh {
+            ("Tes Adzan Subuh", self.prayer_config.adzan_subuh_sound.clone())
+        } else {
+            ("Tes Adzan", self.prayer_config.adzan_sound.clone())
+        };
         let vol = self.prayer_config.adzan_volume;
         match self.audio.play_file(&sound, vol) {
             Ok(()) => {
-                self.status = "Tes Adzan diputar.".to_string();
-                self.push_log(&format!("Tes Adzan: {sound}"));
+                self.status = format!("{label} diputar.");
+                self.push_log(&format!("{label}: {sound}"));
             }
             Err(e) => {
                 self.audio.play_beep(vol);
-                self.status = "Tes Adzan memakai beep bawaan (file suara belum ada).".to_string();
-                self.push_log(&format!("Tes Adzan (beep bawaan): {e}"));
+                self.status = format!("{label} memakai beep bawaan (file suara belum ada).");
+                self.push_log(&format!("{label} (beep bawaan): {e}"));
             }
         }
     }
@@ -809,9 +813,8 @@ fn spawn_scheduler_thread(
                     );
                     for (pname, time_str, adzan_key) in due_prayers {
                         triggered_adzan.insert(adzan_key);
-                        let msg = match audio
-                            .play_file(&prayer_config.adzan_sound, prayer_config.adzan_volume)
-                        {
+                        let sound_path = prayer_config.sound_for(pname);
+                        let msg = match audio.play_file(sound_path, prayer_config.adzan_volume) {
                             Ok(()) => format!(
                                 "Adzan {} ({}) — {}.",
                                 pname.label(),

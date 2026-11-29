@@ -50,8 +50,8 @@ Modul **Jadwal Sholat** bekerja independen dari jadwal bel sekolah (terpisah dar
    - Klik nama kota yang diinginkan. Pilihan langsung tersimpan di `data/prayer_config.json`, cache kota lama dibersihkan, dan jadwal bulan berjalan untuk kota baru otomatis dimuat.
 3. **Mengatur File Suara Adzan & Toggle Sholat:**
    - Di bagian **Alarm Adzan Otomatis**, aktifkan/nonaktifkan toggle global atau atur masing-masing dari 5 waktu wajib (*Subuh, Dzuhur, Ashar, Maghrib, Isya*) langsung pada tabel **Jadwal Hari Ini**.
-   - Klik **Pilih...** untuk memilih file audio adzan (MP3/WAV); file akan disalin otomatis ke `data/sounds/`. Jika file kosong atau tidak ditemukan, alarm adzan memakai **beep bawaan** dan mencatat peringatan di log.
-   - Atur **Volume** lalu uji menggunakan tombol **Tes Adzan** dan **Stop Adzan**.
+   - Tersedia dua pilihan file audio terpisah (MP3/WAV) yang disalin otomatis ke `data/sounds/`: **Suara adzan umum** (untuk *Dzuhur, Ashar, Maghrib, Isya*) dan **Suara adzan Subuh** (khusus *Fajr*). Jika kosong atau file tidak ditemukan, alarm adzan memakai **beep bawaan** dan mencatat peringatan di log.
+   - Atur **Volume** lalu uji menggunakan tombol **Tes Adzan**, **Tes Subuh**, dan **Stop Adzan**.
    - Alarm adzan berbunyi tepat di waktunya (tanpa peringatan 5 menit) dan tidak pernah membatalkan atau dibatalkan oleh jadwal bel sekolah.
 
 ## Menjalankan Unit Test

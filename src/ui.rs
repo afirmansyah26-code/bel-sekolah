@@ -1566,7 +1566,7 @@ impl BelApp {
                         );
                         ui.label(
                             RichText::new(format!(
-                                "Terakhir diperbarui: {}  |  Periode: {:02}/{} ({} hari)",
+                                "Diperbarui: {}  |  Periode: {:02}/{} ({} hari)",
                                 c.fetched_at,
                                 c.month,
                                 c.year,
@@ -1575,17 +1575,16 @@ impl BelApp {
                             .size(12.0)
                             .color(tokens.on_surface_variant),
                         );
-                        if !self.status.is_empty() {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let col = if is_error_status(&self.status) {
-                                    tokens.error
-                                } else {
-                                    tokens.on_surface_variant
-                                };
-                                ui.label(RichText::new(&self.status).size(12.0).color(col));
-                            });
-                        }
                     });
+                    if !self.status.is_empty() {
+                        ui.add_space(3.0);
+                        let col = if is_error_status(&self.status) {
+                            tokens.error
+                        } else {
+                            tokens.primary
+                        };
+                        ui.label(RichText::new(&self.status).size(12.0).color(col));
+                    }
                     ui.add_space(8.0);
                 }
             }
@@ -2054,8 +2053,8 @@ impl BelApp {
                                         .show(ui, |ui| {
                                             egui::ScrollArea::vertical()
                                                 .id_salt("prayer_city_picker_scroll")
-                                                .max_height(136.0)
-                                                .auto_shrink([false, false])
+                                                .max_height(104.0)
+                                                .auto_shrink([false, true])
                                                 .show(ui, |ui| {
                                                     let row_w =
                                                         (ui.available_width() - 4.0).max(160.0);
@@ -2114,8 +2113,11 @@ impl BelApp {
                                 ui.set_min_width(inner_w);
                                 ui.set_max_width(inner_w);
 
-                                ui.horizontal(|ui| {
+                                let header_text_w = (inner_w - 52.0).max(160.0);
+                                ui.horizontal_top(|ui| {
                                     ui.vertical(|ui| {
+                                        ui.set_min_width(header_text_w);
+                                        ui.set_max_width(header_text_w);
                                         ui.label(
                                             RichText::new("Alarm Adzan Otomatis")
                                                 .size(14.5)
@@ -2159,24 +2161,27 @@ impl BelApp {
                                 theme::paint_hairline(ui, tokens.outline_variant);
                                 ui.add_space(10.0);
 
+                                // --- 1) File suara adzan umum (Dzuhur, Ashar, Maghrib, Isya) ---
                                 ui.label(
-                                    RichText::new("File suara adzan (MP3 / WAV)")
-                                        .size(12.5)
-                                        .strong()
-                                        .color(tokens.on_surface),
+                                    RichText::new(
+                                        "Suara adzan umum (Dzuhur, Ashar, Maghrib, Isya)",
+                                    )
+                                    .size(12.5)
+                                    .strong()
+                                    .color(tokens.on_surface),
                                 );
                                 ui.add_space(4.0);
 
                                 let has_sound = !self.prayer_config.adzan_sound.trim().is_empty();
-                                let clear_w = if has_sound { 56.0 } else { 0.0 };
-                                let pick_w = 72.0;
+                                let clear_w = if has_sound { 54.0 } else { 0.0 };
+                                let pick_w = 70.0;
                                 let extra_gap = if has_sound { 12.0 } else { 6.0 };
-                                let field_w = (inner_w - pick_w - clear_w - extra_gap).max(120.0);
+                                let field_w = (inner_w - pick_w - clear_w - extra_gap).max(110.0);
 
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     let mut display_path = if has_sound {
-                                        short_sound_label(&self.prayer_config.adzan_sound, 34)
+                                        short_sound_label(&self.prayer_config.adzan_sound, 32)
                                     } else {
                                         String::new()
                                     };
@@ -2189,7 +2194,7 @@ impl BelApp {
                                     .on_disabled_hover_text(if has_sound {
                                         self.prayer_config.adzan_sound.as_str()
                                     } else {
-                                        "Belum ada file adzan; akan memakai beep bawaan."
+                                        "Belum ada file adzan umum; akan memakai beep bawaan."
                                     });
 
                                     if ui
@@ -2209,8 +2214,9 @@ impl BelApp {
                                                 .copy_sound_to_app(&p.to_string_lossy());
                                             self.prayer_config.adzan_sound = copied.clone();
                                             config_changed = true;
-                                            config_log =
-                                                Some(format!("File suara adzan dipilih: {copied}"));
+                                            config_log = Some(format!(
+                                                "File suara adzan umum dipilih: {copied}"
+                                            ));
                                         }
                                     }
 
@@ -2227,7 +2233,7 @@ impl BelApp {
                                         self.prayer_config.adzan_sound.clear();
                                         config_changed = true;
                                         config_log = Some(
-                                            "File suara adzan dikosongkan (pakai beep bawaan)."
+                                            "File suara adzan umum dikosongkan (pakai beep bawaan)."
                                                 .to_string(),
                                         );
                                     }
@@ -2237,10 +2243,10 @@ impl BelApp {
                                     && !std::path::Path::new(self.prayer_config.adzan_sound.trim())
                                         .exists()
                                 {
-                                    ui.add_space(4.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new(
-                                            "File suara adzan tidak ditemukan di disk; akan memakai beep bawaan.",
+                                            "File suara adzan umum tidak ditemukan; akan memakai beep bawaan.",
                                         )
                                         .size(11.5)
                                         .color(tokens.error),
@@ -2249,7 +2255,102 @@ impl BelApp {
 
                                 ui.add_space(10.0);
 
-                                // Volume adzan + tombol Tes Adzan & Stop Adzan
+                                // --- 2) File suara khusus Adzan Subuh ---
+                                ui.label(
+                                    RichText::new("Suara adzan Subuh (khusus Fajr)")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(tokens.on_surface),
+                                );
+                                ui.add_space(4.0);
+
+                                let has_subuh =
+                                    !self.prayer_config.adzan_subuh_sound.trim().is_empty();
+                                let clear_s_w = if has_subuh { 54.0 } else { 0.0 };
+                                let extra_s_gap = if has_subuh { 12.0 } else { 6.0 };
+                                let field_s_w =
+                                    (inner_w - pick_w - clear_s_w - extra_s_gap).max(110.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let mut display_subuh = if has_subuh {
+                                        short_sound_label(&self.prayer_config.adzan_subuh_sound, 32)
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.add_enabled(
+                                        false,
+                                        egui::TextEdit::singleline(&mut display_subuh)
+                                            .hint_text("Kosong = pakai beep bawaan")
+                                            .desired_width(field_s_w),
+                                    )
+                                    .on_disabled_hover_text(if has_subuh {
+                                        self.prayer_config.adzan_subuh_sound.as_str()
+                                    } else {
+                                        "Belum ada file adzan Subuh; akan memakai beep bawaan."
+                                    });
+
+                                    if ui
+                                        .add_enabled(
+                                            !locked,
+                                            theme::tonal_button("Pilih...", tokens)
+                                                .min_size(Vec2::new(pick_w, 28.0)),
+                                        )
+                                        .on_disabled_hover_text(lock_hint)
+                                        .clicked()
+                                    {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("Audio", &["mp3", "wav"])
+                                            .pick_file()
+                                        {
+                                            let copied = self
+                                                .copy_sound_to_app(&p.to_string_lossy());
+                                            self.prayer_config.adzan_subuh_sound = copied.clone();
+                                            config_changed = true;
+                                            config_log = Some(format!(
+                                                "File suara adzan Subuh dipilih: {copied}"
+                                            ));
+                                        }
+                                    }
+
+                                    if has_subuh
+                                        && ui
+                                            .add_enabled(
+                                                !locked,
+                                                theme::row_pill_button("Hapus", true, false, tokens)
+                                                    .min_size(Vec2::new(clear_s_w, 28.0)),
+                                            )
+                                            .on_disabled_hover_text(lock_hint)
+                                            .clicked()
+                                    {
+                                        self.prayer_config.adzan_subuh_sound.clear();
+                                        config_changed = true;
+                                        config_log = Some(
+                                            "File suara adzan Subuh dikosongkan (pakai beep bawaan)."
+                                                .to_string(),
+                                        );
+                                    }
+                                });
+
+                                if has_subuh
+                                    && !std::path::Path::new(
+                                        self.prayer_config.adzan_subuh_sound.trim(),
+                                    )
+                                    .exists()
+                                {
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "File suara adzan Subuh tidak ditemukan; akan memakai beep bawaan.",
+                                        )
+                                        .size(11.5)
+                                        .color(tokens.error),
+                                    );
+                                }
+
+                                ui.add_space(10.0);
+
+                                // Volume adzan + tombol Tes Adzan, Tes Adzan Subuh & Stop Adzan
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("Volume")
@@ -2279,24 +2380,34 @@ impl BelApp {
 
                                 ui.add_space(10.0);
 
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     if ui
                                         .add(
                                             theme::tonal_button("Tes Adzan", tokens)
-                                                .min_size(Vec2::new(104.0, 30.0)),
+                                                .min_size(Vec2::new(92.0, 30.0)),
                                         )
                                         .on_hover_text(
-                                            "Putar file adzan (atau beep bawaan bila kosong)",
+                                            "Putar suara adzan umum (Dzuhur, Ashar, Maghrib, Isya)",
                                         )
                                         .clicked()
                                     {
-                                        self.test_adzan();
+                                        self.test_adzan(false);
+                                    }
+                                    if ui
+                                        .add(
+                                            theme::tonal_button("Tes Subuh", tokens)
+                                                .min_size(Vec2::new(92.0, 30.0)),
+                                        )
+                                        .on_hover_text("Putar suara khusus adzan Subuh")
+                                        .clicked()
+                                    {
+                                        self.test_adzan(true);
                                     }
                                     if ui
                                         .add(
                                             theme::secondary_button("Stop Adzan", tokens)
-                                                .min_size(Vec2::new(100.0, 30.0)),
+                                                .min_size(Vec2::new(92.0, 30.0)),
                                         )
                                         .on_hover_text("Hentikan suara adzan yang sedang diputar")
                                         .clicked()

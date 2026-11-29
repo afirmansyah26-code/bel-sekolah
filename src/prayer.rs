@@ -170,7 +170,10 @@ pub struct PrayerConfig {
     pub city_name: String,
     pub adzan_enabled: bool,
     pub per_prayer: PerPrayerAdzan,
+    /// File suara adzan umum (Dzuhur, Ashar, Maghrib, Isya).
     pub adzan_sound: String,
+    /// File suara khusus Adzan Subuh (berbeda karena ada lafaz tatswib).
+    pub adzan_subuh_sound: String,
     pub adzan_volume: f32,
 }
 
@@ -182,12 +185,25 @@ impl Default for PrayerConfig {
             adzan_enabled: true,
             per_prayer: PerPrayerAdzan::default(),
             adzan_sound: String::new(),
+            adzan_subuh_sound: String::new(),
             adzan_volume: 1.0,
         }
     }
 }
 
 impl PrayerConfig {
+    /// Ambil path file suara adzan sesuai waktu sholat: Subuh memakai `adzan_subuh_sound`,
+    /// sedangkan Dzuhur, Ashar, Maghrib, dan Isya memakai `adzan_sound`.
+    pub fn sound_for(&self, prayer: PrayerName) -> &str {
+        match prayer {
+            PrayerName::Subuh => &self.adzan_subuh_sound,
+            PrayerName::Dzuhur
+            | PrayerName::Ashar
+            | PrayerName::Maghrib
+            | PrayerName::Isya => &self.adzan_sound,
+        }
+    }
+
     pub fn data_path() -> PathBuf {
         Schedule::data_path().with_file_name("prayer_config.json")
     }
@@ -942,6 +958,7 @@ mod tests {
         custom.city_name = "KOTA DEPOK".to_string();
         custom.per_prayer.subuh = false;
         custom.adzan_sound = "data/sounds/adzan.mp3".to_string();
+        custom.adzan_subuh_sound = "data/sounds/adzan-subuh.mp3".to_string();
         custom.adzan_volume = 0.85;
         custom.save_to(&path).unwrap();
 
@@ -951,6 +968,12 @@ mod tests {
         assert!(!loaded.per_prayer.subuh);
         assert!(loaded.per_prayer.dzuhur);
         assert_eq!(loaded.adzan_sound, "data/sounds/adzan.mp3");
+        assert_eq!(loaded.adzan_subuh_sound, "data/sounds/adzan-subuh.mp3");
+        assert_eq!(loaded.sound_for(PrayerName::Subuh), "data/sounds/adzan-subuh.mp3");
+        assert_eq!(loaded.sound_for(PrayerName::Dzuhur), "data/sounds/adzan.mp3");
+        assert_eq!(loaded.sound_for(PrayerName::Ashar), "data/sounds/adzan.mp3");
+        assert_eq!(loaded.sound_for(PrayerName::Maghrib), "data/sounds/adzan.mp3");
+        assert_eq!(loaded.sound_for(PrayerName::Isya), "data/sounds/adzan.mp3");
         assert!((loaded.adzan_volume - 0.85).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&dir);
@@ -1157,6 +1180,7 @@ mod tests {
             adzan_enabled: true,
             per_prayer: PerPrayerAdzan::default(),
             adzan_sound: String::new(),
+            adzan_subuh_sound: String::new(),
             adzan_volume: 1.0,
         };
         let dt = |h, m, s| {
