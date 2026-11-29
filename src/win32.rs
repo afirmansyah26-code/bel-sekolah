@@ -1041,7 +1041,7 @@ pub fn render_arabic_rgba(
     let text_w = wide_nul(trimmed);
     let face_w = wide_nul("Calibri");
     let width_i32 = max_width_px.min(2400) as i32;
-    let pad_y: i32 = (font_height_px / 4).clamp(6, 14);
+    let pad_y: i32 = (font_height_px / 5).clamp(4, 12);
 
     unsafe {
         let hdc = CreateCompatibleDC(0);

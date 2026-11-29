@@ -101,6 +101,61 @@ impl ThemeFont {
     }
 }
 
+/// Preset penyesuaian resolusi dan skala antarmuka untuk berbagai monitor/TV sekolah.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayPreset {
+    #[default]
+    Auto,
+    Hd768,
+    FullHd1080,
+    LargeTv,
+}
+
+impl DisplayPreset {
+    pub const ALL: [DisplayPreset; 4] = [
+        DisplayPreset::Auto,
+        DisplayPreset::Hd768,
+        DisplayPreset::FullHd1080,
+        DisplayPreset::LargeTv,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DisplayPreset::Auto => "Otomatis",
+            DisplayPreset::Hd768 => "HD 1360x768",
+            DisplayPreset::FullHd1080 => "Full HD 1080p",
+            DisplayPreset::LargeTv => "TV Besar",
+        }
+    }
+
+    pub fn zoom_factor(self) -> f32 {
+        match self {
+            DisplayPreset::Auto => 1.0,
+            DisplayPreset::Hd768 => 0.88,
+            DisplayPreset::FullHd1080 => 1.0,
+            DisplayPreset::LargeTv => 1.15,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            DisplayPreset::Auto => {
+                "Skala 100% — otomatis merapatkan Dashboard bila tinggi layar di bawah 700 px."
+            }
+            DisplayPreset::Hd768 => {
+                "Skala kompak 88% untuk layar 1280x720 / 1360x768 / 1366x768 agar seluruh Dashboard muat tanpa terpotong."
+            }
+            DisplayPreset::FullHd1080 => {
+                "Skala standar 100% — proporsional dan lega untuk layar Full HD 1920x1080."
+            }
+            DisplayPreset::LargeTv => {
+                "Skala besar 115% — teks, jam, dan jadwal lebih jelas dibaca dari jarak jauh."
+            }
+        }
+    }
+}
+
 /// Konfigurasi tema aktif yang disimpan di `data/theme.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -108,6 +163,7 @@ pub struct ThemeConfig {
     pub palette: ThemePalette,
     pub mode: ThemeMode,
     pub font: ThemeFont,
+    pub display: DisplayPreset,
 }
 
 /// Token warna lengkap Material Design 3 untuk satu kombinasi palet dan mode.
@@ -320,6 +376,7 @@ impl ThemeConfig {
 
         style.visuals = visuals;
         ctx.set_style(style);
+        ctx.set_zoom_factor(self.display.zoom_factor());
     }
 }
 
@@ -1062,9 +1119,16 @@ mod tests {
             palette: ThemePalette::Emerald,
             mode: ThemeMode::Dark,
             font: ThemeFont::Bahnschrift,
+            display: DisplayPreset::Hd768,
         };
         cfg.save_to(&path).expect("simpan tema harus sukses");
         assert_eq!(ThemeConfig::load_from(&path), cfg);
+        assert!((cfg.display.zoom_factor() - 0.88).abs() < 1e-6);
+
+        // File theme.json lama tanpa field `display` tetap termuat aman dengan default Auto.
+        fs::write(&path, r#"{"palette":"blue","mode":"light","font":"roboto"}"#).unwrap();
+        let legacy = ThemeConfig::load_from(&path);
+        assert_eq!(legacy.display, DisplayPreset::Auto);
 
         fs::write(&path, "{rusak").unwrap();
         assert_eq!(ThemeConfig::load_from(&path), ThemeConfig::default());

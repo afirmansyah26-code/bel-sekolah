@@ -10,9 +10,10 @@ use crate::prayer::{self, PrayerName, PrayerSyncStatus};
 use crate::schedule::{
     Alarm, Days, Schedule, SpecialDate, SpecialDateMode, Template, TEMPLATE_PRESETS,
 };
-use crate::theme::{self, PaletteTokens, ThemeFont, ThemeMode, ThemePalette};
+use crate::theme::{self, DisplayPreset, PaletteTokens, ThemeFont, ThemeMode, ThemePalette};
 use crate::{AppTab, BelApp, PendingDelete};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Weekday};
+use egui::viewport::ViewportCommand;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Order, Pos2, RichText, Stroke, Vec2};
 
 impl BelApp {
@@ -1222,12 +1223,19 @@ impl BelApp {
         let mut refresh_verse = false;
         let mut verse_delta: isize = 0;
 
+        // Ukur tinggi viewport sebelum ScrollArea agar layar HD 1360x768 tidak terpotong di bawah.
+        let avail_h = ui.available_height();
+        let compact_h = avail_h < 700.0 || self.theme.display == DisplayPreset::Hd768;
+
         egui::ScrollArea::vertical()
             .id_salt("dashboard_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let avail_w = (ui.available_width() - 4.0).max(520.0);
                 let wide = avail_w >= 1150.0;
+                let spacious = wide
+                    && avail_h >= 780.0
+                    && self.theme.display != DisplayPreset::Hd768;
                 let content_w = avail_w.min(1640.0);
                 let side_pad = ((avail_w - content_w) / 2.0).max(0.0);
 
@@ -1242,21 +1250,36 @@ impl BelApp {
                         ui.set_max_width(content_w);
 
                         // === BLOK JAM BESAR ===
-                        let clock_size = match (self.dashboard_focus_mode, wide) {
-                            (true, true) => 94.0,
-                            (false, true) => 82.0,
-                            (true, false) => 74.0,
-                            (false, false) => 62.0,
+                        let clock_size = if compact_h {
+                            if self.dashboard_focus_mode {
+                                56.0
+                            } else {
+                                50.0
+                            }
+                        } else if spacious {
+                            if self.dashboard_focus_mode {
+                                92.0
+                            } else {
+                                80.0
+                            }
+                        } else if self.dashboard_focus_mode {
+                            70.0
+                        } else {
+                            60.0
                         };
-                        let date_size = if wide || self.dashboard_focus_mode {
-                            20.0
+                        let date_size = if compact_h {
+                            14.5
+                        } else if spacious || self.dashboard_focus_mode {
+                            19.5
                         } else {
                             16.5
                         };
 
                         ui.vertical_centered(|ui| {
-                            ui.add_space(if wide || self.dashboard_focus_mode {
-                                12.0
+                            ui.add_space(if compact_h {
+                                0.0
+                            } else if spacious || self.dashboard_focus_mode {
+                                10.0
                             } else {
                                 4.0
                             });
@@ -1265,7 +1288,7 @@ impl BelApp {
                                     .size(date_size)
                                     .color(tokens.on_surface_variant),
                             );
-                            ui.add_space(2.0);
+                            ui.add_space(if compact_h { 0.0 } else { 2.0 });
                             ui.label(
                                 RichText::new(now.format("%H:%M:%S").to_string())
                                     .monospace()
@@ -1275,7 +1298,7 @@ impl BelApp {
                             );
 
                             if paused {
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space((content_w - 260.0).max(0.0) / 2.0);
                                     theme::status_chip(
@@ -1292,7 +1315,7 @@ impl BelApp {
                                     }
                                 });
                             } else if let Some(ref summary) = today_special {
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 theme::status_chip(
                                     ui,
                                     &format!("Tanggal Khusus Hari Ini: {summary}"),
@@ -1302,15 +1325,52 @@ impl BelApp {
                             }
                         });
 
-                        ui.add_space(if wide { 20.0 } else { 14.0 });
+                        ui.add_space(if compact_h {
+                            8.0
+                        } else if spacious {
+                            18.0
+                        } else {
+                            12.0
+                        });
 
                         // === BARIS 1: 2 KOLOM SEJAJAR (Bel Berikutnya | Jadwal Berikutnya) ===
-                        let gap = if wide { 18.0 } else { 14.0 };
-                        let card_pad_x: i8 = if wide { 20 } else { 16 };
-                        let card_pad_y: i8 = if wide { 16 } else { 14 };
+                        let gap = if compact_h {
+                            12.0
+                        } else if spacious {
+                            18.0
+                        } else {
+                            14.0
+                        };
+                        let row_gap = if compact_h {
+                            10.0
+                        } else if spacious {
+                            18.0
+                        } else {
+                            14.0
+                        };
+                        let card_pad_x: i8 = if compact_h {
+                            14
+                        } else if spacious {
+                            20
+                        } else {
+                            16
+                        };
+                        let card_pad_y: i8 = if compact_h {
+                            10
+                        } else if spacious {
+                            16
+                        } else {
+                            12
+                        };
                         let half_w = (content_w - gap) / 2.0;
                         let row1_inner_w = (half_w - (card_pad_x as f32) * 2.0).max(200.0);
-                        let row1_min_h = if wide { 168.0 } else { 148.0 };
+                        let row1_min_h = if compact_h {
+                            116.0
+                        } else if spacious {
+                            176.0
+                        } else {
+                            144.0
+                        };
 
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1329,7 +1389,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Bel Berikutnya")
-                                                    .size(if wide { 14.0 } else { 12.5 })
+                                                    .size(if spacious { 14.0 } else { 12.5 })
                                                     .strong()
                                                     .color(tokens.on_surface_variant),
                                             );
@@ -1362,23 +1422,35 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(if wide { 14.0 } else { 10.0 });
+                                        ui.add_space(if compact_h {
+                                            6.0
+                                        } else if spacious {
+                                            14.0
+                                        } else {
+                                            10.0
+                                        });
 
                                         if paused {
                                             ui.label(
                                                 RichText::new(
                                                     "Bel otomatis dijeda sampai besok pagi.",
                                                 )
-                                                .size(if wide { 18.0 } else { 16.0 })
+                                                .size(if compact_h {
+                                                    15.0
+                                                } else if spacious {
+                                                    18.0
+                                                } else {
+                                                    16.0
+                                                })
                                                 .strong()
                                                 .color(tokens.on_surface),
                                             );
-                                            ui.add_space(6.0);
+                                            ui.add_space(4.0);
                                             ui.label(
                                                 RichText::new(
                                                     "Bel manual, Bel Darurat, dan adzan tetap aktif.",
                                                 )
-                                                .size(if wide { 13.5 } else { 12.0 })
+                                                .size(if spacious { 13.5 } else { 12.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else if let Some((when, name, time)) = next.first() {
@@ -1393,31 +1465,61 @@ impl BelApp {
                                             ui.label(
                                                 RichText::new(format!("{name}  |  {time}"))
                                                     .strong()
-                                                    .size(if wide { 26.0 } else { 21.0 })
+                                                    .size(if compact_h {
+                                                        19.0
+                                                    } else if spacious {
+                                                        26.0
+                                                    } else {
+                                                        21.0
+                                                    })
                                                     .color(tokens.on_surface),
                                             );
-                                            ui.add_space(if wide { 8.0 } else { 5.0 });
+                                            ui.add_space(if compact_h {
+                                                3.0
+                                            } else if spacious {
+                                                8.0
+                                            } else {
+                                                5.0
+                                            });
                                             ui.label(
                                                 RichText::new(format!("Dalam {countdown}"))
                                                     .monospace()
                                                     .strong()
-                                                    .size(if wide { 28.0 } else { 22.0 })
+                                                    .size(if compact_h {
+                                                        21.0
+                                                    } else if spacious {
+                                                        28.0
+                                                    } else {
+                                                        22.0
+                                                    })
                                                     .color(cd_color),
                                             );
-                                            ui.add_space(if wide { 8.0 } else { 5.0 });
+                                            ui.add_space(if compact_h {
+                                                3.0
+                                            } else if spacious {
+                                                8.0
+                                            } else {
+                                                5.0
+                                            });
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{} {}",
                                                     format_tanggal_id(when),
                                                     when.format("%H:%M")
                                                 ))
-                                                .size(if wide { 13.5 } else { 12.0 })
+                                                .size(if compact_h {
+                                                    11.5
+                                                } else if spacious {
+                                                    13.5
+                                                } else {
+                                                    12.0
+                                                })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else {
                                             ui.label(
                                                 RichText::new("Tidak ada jadwal bel aktif.")
-                                                    .size(15.5)
+                                                    .size(15.0)
                                                     .color(tokens.on_surface_variant),
                                             );
                                         }
@@ -1441,7 +1543,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Jadwal Berikutnya")
-                                                    .size(if wide { 14.0 } else { 12.5 })
+                                                    .size(if spacious { 14.0 } else { 12.5 })
                                                     .strong()
                                                     .color(tokens.on_surface_variant),
                                             );
@@ -1461,14 +1563,20 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(if wide { 12.0 } else { 8.0 });
+                                        ui.add_space(if compact_h {
+                                            6.0
+                                        } else if spacious {
+                                            12.0
+                                        } else {
+                                            8.0
+                                        });
 
                                         if paused {
                                             ui.label(
                                                 RichText::new(
                                                     "Antrean bel dijeda untuk hari ini.",
                                                 )
-                                                .size(if wide { 14.0 } else { 13.0 })
+                                                .size(if spacious { 14.0 } else { 13.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else if next.len() <= 1 {
@@ -1476,7 +1584,7 @@ impl BelApp {
                                                 RichText::new(
                                                     "Tidak ada jadwal bel lanjutan lainnya.",
                                                 )
-                                                .size(if wide { 14.0 } else { 13.0 })
+                                                .size(if spacious { 14.0 } else { 13.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else {
@@ -1492,15 +1600,29 @@ impl BelApp {
                                                         .fill(tokens.primary_container)
                                                         .corner_radius(CornerRadius::same(6))
                                                         .inner_margin(Margin::symmetric(
-                                                            if wide { 10 } else { 8 },
-                                                            if wide { 4 } else { 3 },
+                                                            if compact_h {
+                                                                7
+                                                            } else if spacious {
+                                                                10
+                                                            } else {
+                                                                8
+                                                            },
+                                                            if compact_h {
+                                                                2
+                                                            } else if spacious {
+                                                                4
+                                                            } else {
+                                                                3
+                                                            },
                                                         ))
                                                         .show(ui, |ui| {
                                                             ui.label(
                                                                 RichText::new(time.as_str())
                                                                     .monospace()
                                                                     .strong()
-                                                                    .size(if wide {
+                                                                    .size(if compact_h {
+                                                                        11.5
+                                                                    } else if spacious {
                                                                         13.5
                                                                     } else {
                                                                         12.5
@@ -1517,7 +1639,13 @@ impl BelApp {
                                                             name, name_cap,
                                                         ))
                                                         .strong()
-                                                        .size(if wide { 15.0 } else { 13.5 })
+                                                        .size(if compact_h {
+                                                            13.0
+                                                        } else if spacious {
+                                                            15.0
+                                                        } else {
+                                                            13.5
+                                                        })
                                                         .color(tokens.on_surface),
                                                     );
                                                     ui.with_layout(
@@ -1528,7 +1656,7 @@ impl BelApp {
                                                                     when.format("%d/%m/%Y")
                                                                         .to_string(),
                                                                 )
-                                                                .size(if wide {
+                                                                .size(if spacious {
                                                                     12.5
                                                                 } else {
                                                                     11.5
@@ -1539,9 +1667,16 @@ impl BelApp {
                                                     );
                                                 });
                                                 if idx + 1 < total_u {
-                                                    ui.add_space(if wide { 7.0 } else { 5.0 });
+                                                    let sp = if compact_h {
+                                                        3.0
+                                                    } else if spacious {
+                                                        7.0
+                                                    } else {
+                                                        5.0
+                                                    };
+                                                    ui.add_space(sp);
                                                     theme::paint_hairline(ui, tokens.row_rule);
-                                                    ui.add_space(if wide { 7.0 } else { 5.0 });
+                                                    ui.add_space(sp);
                                                 }
                                             }
                                         }
@@ -1549,14 +1684,20 @@ impl BelApp {
                             });
                         });
 
-                        ui.add_space(if wide { 18.0 } else { 14.0 });
+                        ui.add_space(row_gap);
 
                         // === BARIS 2: KIRI = Jadwal Sholat, KANAN = Ayat Hari Ini & Informasi ===
                         let left_w = ((content_w - gap) * 0.45).clamp(290.0, 680.0);
                         let right_w = (content_w - gap - left_w).max(260.0);
                         let left_inner_w = (left_w - (card_pad_x as f32) * 2.0).max(230.0);
                         let right_inner_w = (right_w - (card_pad_x as f32) * 2.0).max(220.0);
-                        let prayer_row_h = if wide { 44.0 } else { 36.0 };
+                        let prayer_row_h = if compact_h {
+                            31.0
+                        } else if spacious {
+                            44.0
+                        } else {
+                            36.0
+                        };
 
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1572,12 +1713,24 @@ impl BelApp {
                                     .show(ui, |ui| {
                                         ui.set_min_width(left_inner_w);
                                         ui.set_max_width(left_inner_w);
-                                        ui.set_min_height(if wide { 318.0 } else { 268.0 });
+                                        ui.set_min_height(if compact_h {
+                                            232.0
+                                        } else if spacious {
+                                            318.0
+                                        } else {
+                                            268.0
+                                        });
 
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Jadwal Sholat")
-                                                    .size(if wide { 16.0 } else { 14.5 })
+                                                    .size(if compact_h {
+                                                        14.0
+                                                    } else if spacious {
+                                                        16.0
+                                                    } else {
+                                                        14.5
+                                                    })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -1594,7 +1747,13 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(if wide { 12.0 } else { 10.0 });
+                                        ui.add_space(if compact_h {
+                                            6.0
+                                        } else if spacious {
+                                            12.0
+                                        } else {
+                                            10.0
+                                        });
 
                                         if let Some(ref tp) = today_prayer {
                                             let w_col_name = (left_inner_w * 0.36).max(86.0);
@@ -1760,7 +1919,9 @@ impl BelApp {
                                                                                 .label()
                                                                                 .to_uppercase(),
                                                                         )
-                                                                        .size(if wide {
+                                                                        .size(if compact_h {
+                                                                            12.5
+                                                                        } else if spacious {
                                                                             14.5
                                                                         } else {
                                                                             13.0
@@ -1778,12 +1939,22 @@ impl BelApp {
                                                                 false,
                                                                 tokens,
                                                                 |ui| {
-                                                                    let t_sz = match (wide, is_next)
-                                                                    {
-                                                                        (true, true) => 18.0,
-                                                                        (true, false) => 16.0,
-                                                                        (false, true) => 16.0,
-                                                                        (false, false) => 14.5,
+                                                                    let t_sz = if compact_h {
+                                                                        if is_next {
+                                                                            15.0
+                                                                        } else {
+                                                                            13.5
+                                                                        }
+                                                                    } else if spacious {
+                                                                        if is_next {
+                                                                            18.0
+                                                                        } else {
+                                                                            16.0
+                                                                        }
+                                                                    } else if is_next {
+                                                                        16.0
+                                                                    } else {
+                                                                        14.5
                                                                     };
                                                                     ui.label(
                                                                         RichText::new(time_str)
@@ -1804,7 +1975,9 @@ impl BelApp {
                                                                 |ui| {
                                                                     let mut rt =
                                                                         RichText::new(&status_text)
-                                                                            .size(if wide {
+                                                                            .size(if compact_h {
+                                                                                11.5
+                                                                            } else if spacious {
                                                                                 13.0
                                                                             } else if is_next {
                                                                                 12.0
@@ -1826,16 +1999,16 @@ impl BelApp {
                                                 }
                                             }
 
-                                            ui.add_space(10.0);
+                                            ui.add_space(if compact_h { 6.0 } else { 10.0 });
                                             theme::paint_hairline(ui, tokens.outline_variant);
-                                            ui.add_space(8.0);
+                                            ui.add_space(if compact_h { 5.0 } else { 8.0 });
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "Imsak {}  •  Terbit {}  •  Dhuha {}",
                                                         tp.imsak, tp.terbit, tp.dhuha
                                                     ))
-                                                    .size(if wide { 12.5 } else { 11.5 })
+                                                    .size(if spacious { 12.5 } else { 11.5 })
                                                     .color(tokens.on_surface_variant),
                                                 );
                                             });
@@ -1922,7 +2095,13 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Ayat Hari Ini")
-                                                    .size(if wide { 16.0 } else { 14.5 })
+                                                    .size(if compact_h {
+                                                        14.0
+                                                    } else if spacious {
+                                                        16.0
+                                                    } else {
+                                                        14.5
+                                                    })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -1979,7 +2158,13 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(if wide { 12.0 } else { 10.0 });
+                                        ui.add_space(if compact_h {
+                                            6.0
+                                        } else if spacious {
+                                            12.0
+                                        } else {
+                                            10.0
+                                        });
 
                                         // Blok kutipan dengan garis aksen vertikal kiri 3 px
                                         let quote_max_w = (right_inner_w - 18.0).max(180.0);
@@ -1990,9 +2175,14 @@ impl BelApp {
                                                 let q_logical =
                                                     ((quote_max_w / 16.0).floor() * 16.0).max(176.0);
                                                 let w_px = (q_logical * ppp).round() as u32;
-                                                let font_px =
-                                                    ((if wide { 31.0 } else { 25.0 }) * ppp)
-                                                        .round() as i32;
+                                                let arab_pt = if compact_h {
+                                                    23.0
+                                                } else if spacious {
+                                                    31.0
+                                                } else {
+                                                    25.0
+                                                };
+                                                let font_px = (arab_pt * ppp).round() as i32;
                                                 let fg = [
                                                     tokens.on_surface.r(),
                                                     tokens.on_surface.g(),
@@ -2064,26 +2254,44 @@ impl BelApp {
                                                 #[cfg(windows)]
                                                 if let Some((tid, size)) = arab_tex_info {
                                                     ui.add(egui::Image::new((tid, size)));
-                                                    ui.add_space(6.0);
+                                                    ui.add_space(if compact_h { 3.0 } else { 6.0 });
                                                 }
                                                 if !verse_latin.is_empty() {
                                                     ui.label(
                                                         RichText::new(&verse_latin)
                                                             .italics()
-                                                            .size(if wide { 13.0 } else { 12.0 })
+                                                            .size(if compact_h {
+                                                                11.5
+                                                            } else if spacious {
+                                                                13.0
+                                                            } else {
+                                                                12.0
+                                                            })
                                                             .color(tokens.on_surface_variant),
                                                     );
-                                                    ui.add_space(5.0);
+                                                    ui.add_space(if compact_h { 3.0 } else { 5.0 });
                                                 }
                                                 ui.label(
                                                     RichText::new(verse_text)
-                                                        .size(if wide { 15.0 } else { 13.5 })
+                                                        .size(if compact_h {
+                                                            12.5
+                                                        } else if spacious {
+                                                            15.0
+                                                        } else {
+                                                            13.5
+                                                        })
                                                         .color(tokens.on_surface),
                                                 );
-                                                ui.add_space(8.0);
+                                                ui.add_space(if compact_h { 4.0 } else { 8.0 });
                                                 ui.label(
                                                     RichText::new(&verse_footer)
-                                                        .size(if wide { 12.0 } else { 11.5 })
+                                                        .size(if compact_h {
+                                                            11.0
+                                                        } else if spacious {
+                                                            12.0
+                                                        } else {
+                                                            11.5
+                                                        })
                                                         .color(tokens.on_surface_variant),
                                                 );
                                             });
@@ -2102,7 +2310,7 @@ impl BelApp {
                                         );
                                     });
 
-                                ui.add_space(if wide { 14.0 } else { 12.0 });
+                                ui.add_space(row_gap);
 
                                 // Kartu 2B: Informasi Lainnya (Ringkasan Sistem & Aktivitas)
                                 let has_alert =
@@ -2125,7 +2333,13 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Informasi Hari Ini")
-                                                    .size(if wide { 15.5 } else { 14.0 })
+                                                    .size(if compact_h {
+                                                        13.5
+                                                    } else if spacious {
+                                                        15.5
+                                                    } else {
+                                                        14.0
+                                                    })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -2151,10 +2365,17 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(10.0);
+                                        ui.add_space(if compact_h { 4.0 } else { 10.0 });
 
-                                        let info_val_size = if wide { 13.0 } else { 12.0 };
-                                        let log_cap = if wide { 92 } else { 52 };
+                                        let info_val_size = if compact_h {
+                                            11.5
+                                        } else if spacious {
+                                            13.0
+                                        } else {
+                                            12.0
+                                        };
+                                        let info_row_pad = if compact_h { 2.5 } else { 5.0 };
+                                        let log_cap = if wide { 88 } else { 52 };
 
                                         // Baris info 1: Bel Sekolah
                                         let bell_info = if paused {
@@ -2170,6 +2391,7 @@ impl BelApp {
                                             &bell_info,
                                             tokens.on_surface,
                                             info_val_size,
+                                            info_row_pad,
                                             tokens,
                                         );
                                         theme::paint_hairline(ui, tokens.row_rule);
@@ -2199,6 +2421,7 @@ impl BelApp {
                                             &adzan_info,
                                             tokens.on_surface,
                                             info_val_size,
+                                            info_row_pad,
                                             tokens,
                                         );
                                         theme::paint_hairline(ui, tokens.row_rule);
@@ -2211,6 +2434,7 @@ impl BelApp {
                                                 "Output speaker tidak terdeteksi!",
                                                 tokens.error,
                                                 info_val_size,
+                                                info_row_pad,
                                                 tokens,
                                             );
                                         } else if let Some(first_warn) =
@@ -2230,6 +2454,7 @@ impl BelApp {
                                                 ),
                                                 tokens.error,
                                                 info_val_size,
+                                                info_row_pad,
                                                 tokens,
                                             );
                                         } else {
@@ -2239,6 +2464,7 @@ impl BelApp {
                                                 "Speaker siap, tidak ada bentrok jadwal",
                                                 tokens.on_surface,
                                                 info_val_size,
+                                                info_row_pad,
                                                 tokens,
                                             );
                                         }
@@ -2252,6 +2478,7 @@ impl BelApp {
                                                 &truncate_chars(last_log, log_cap),
                                                 tokens.on_surface_variant,
                                                 info_val_size,
+                                                info_row_pad,
                                                 tokens,
                                             );
                                         }
@@ -3659,6 +3886,7 @@ impl BelApp {
 
         let mut theme_changed = false;
         let mut font_changed = false;
+        let mut display_changed = false;
         let content_w = (ui.available_width() - 14.0).max(520.0);
 
         egui::ScrollArea::vertical()
@@ -3821,6 +4049,143 @@ impl BelApp {
                             }
                             ui.add_space(4.0);
                         }
+                    },
+                );
+
+                ui.add_space(14.0);
+
+                // --- Bagian 2: Resolusi & Skala Layar ---
+                let scale_pct = (self.theme.display.zoom_factor() * 100.0).round() as u32;
+                let display_summary = format!(
+                    "Aktif: {} ({scale_pct}%)",
+                    self.theme.display.label()
+                );
+                let screen_rect = ctx.screen_rect();
+                let ppp = ctx.pixels_per_point();
+                let phys_w = (screen_rect.width() * ppp).round() as u32;
+                let phys_h = (screen_rect.height() * ppp).round() as u32;
+                let is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+
+                settings_section(
+                    ui,
+                    content_w,
+                    tokens,
+                    "Resolusi & Skala Layar",
+                    "Sesuaikan kepadatan tampilan dan ukuran jendela untuk layar HD (1360x768), Full HD (1920x1080), atau TV layar besar.",
+                    Some(&display_summary),
+                    |ui, inner_w| {
+                        ui.label(
+                            RichText::new("Preset resolusi & skala tampilan")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        let chip_gap = 6.0;
+                        let chip_w = (inner_w - chip_gap * 3.0) / 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = chip_gap;
+                            for preset in DisplayPreset::ALL {
+                                let selected = self.theme.display == preset;
+                                if theme::filter_chip(
+                                    ui,
+                                    preset.label(),
+                                    chip_w,
+                                    selected,
+                                    true,
+                                    tokens,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    self.theme.display = preset;
+                                    display_changed = true;
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(self.theme.display.description())
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Area jendela saat ini: {} x {} px  (skala tampilan {}%)",
+                                phys_w, phys_h, scale_pct
+                            ))
+                            .monospace()
+                            .size(11.5)
+                            .color(tokens.on_surface_variant),
+                        );
+
+                        ui.add_space(12.0);
+                        theme::paint_hairline(ui, tokens.outline_variant);
+                        ui.add_space(10.0);
+
+                        ui.label(
+                            RichText::new("Ukuran jendela cepat")
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        let btn_w = (inner_w - chip_gap * 3.0) / 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = chip_gap;
+                            if ui
+                                .add_sized(
+                                    [btn_w, 30.0],
+                                    theme::secondary_button("1020x660", tokens),
+                                )
+                                .on_hover_text("Kembalikan ukuran jendela standar (1020 x 660)")
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                                    1020.0, 660.0,
+                                )));
+                            }
+                            if ui
+                                .add_sized(
+                                    [btn_w, 30.0],
+                                    theme::secondary_button("HD 1340x720", tokens),
+                                )
+                                .on_hover_text("Ukuran jendela pas untuk layar 1360x768 tanpa terpotong taskbar")
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                                    1340.0, 720.0,
+                                )));
+                            }
+                            if ui
+                                .add_sized(
+                                    [btn_w, 30.0],
+                                    theme::secondary_button("Maksimalkan", tokens),
+                                )
+                                .on_hover_text("Maksimalkan jendela mengikuti ukuran layar monitor")
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+                            }
+                            let fs_lbl = if is_fullscreen {
+                                "Keluar Penuh"
+                            } else {
+                                "Layar Penuh"
+                            };
+                            if ui
+                                .add_sized([btn_w, 30.0], theme::secondary_button(fs_lbl, tokens))
+                                .on_hover_text("Alihkan mode layar penuh (fullscreen)")
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fullscreen));
+                            }
+                        });
                     },
                 );
 
@@ -4018,6 +4383,16 @@ impl BelApp {
             theme::apply_fonts(ctx, self.theme.font);
             self.theme.save();
             let msg = format!("Jenis font diubah ke {}.", self.theme.font.label());
+            self.status = msg.clone();
+            self.push_log(&msg);
+        }
+        if display_changed {
+            self.theme.apply(ctx);
+            self.theme.save();
+            let msg = format!(
+                "Resolusi & skala tampilan diubah ke {}.",
+                self.theme.display.label()
+            );
             self.status = msg.clone();
             self.push_log(&msg);
         }
@@ -5138,13 +5513,15 @@ fn dashboard_info_row(
     value: &str,
     value_color: Color32,
     value_size: f32,
+    pad_y: f32,
     tokens: &PaletteTokens,
 ) {
-    ui.add_space(5.0);
+    ui.add_space(pad_y);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let label_w = 108.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
+        let label_w = 104.0;
+        let row_h = (value_size + 6.0).max(17.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, row_h), egui::Sense::hover());
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -5153,13 +5530,13 @@ fn dashboard_info_row(
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.label(
             RichText::new(label)
-                .size((value_size - 0.5).max(11.5))
+                .size((value_size - 0.5).max(11.0))
                 .color(tokens.on_surface_variant),
         );
         ui.add_space(10.0);
         ui.label(RichText::new(value).size(value_size).color(value_color));
     });
-    ui.add_space(5.0);
+    ui.add_space(pad_y);
 }
 
 /// Sel tabel dengan lebar & tinggi eksak terkunci ke pixel + garis pemisah kolom vertikal.
