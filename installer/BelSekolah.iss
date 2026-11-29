@@ -41,8 +41,8 @@ Source: "..\dist\BelSekolah\assets\*"; DestDir: "{app}\assets"; Flags: ignorever
 ; Jangan timpa jadwal/pengaturan/suara yang sudah diedit sekolah saat upgrade:
 Source: "..\dist\BelSekolah\data\schedule.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "..\dist\BelSekolah\data\theme.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "..\dist\BelSekolah\data\templates\*"; DestDir: "{app}\data\templates"; Flags: onlyifdoesntexist uninsneveruninstall createallsubdirs
-Source: "..\dist\BelSekolah\data\sounds\*"; DestDir: "{app}\data\sounds"; Flags: onlyifdoesntexist uninsneveruninstall createallsubdirs
+Source: "..\dist\BelSekolah\data\templates\*"; DestDir: "{app}\data\templates"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
+Source: "..\dist\BelSekolah\data\sounds\*"; DestDir: "{app}\data\sounds"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
