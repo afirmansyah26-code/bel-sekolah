@@ -3226,25 +3226,13 @@ impl BelApp {
                                 ui.set_min_width(inner_w);
                                 ui.set_max_width(inner_w);
 
-                                let header_text_w = (inner_w - 52.0).max(160.0);
-                                ui.horizontal_top(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_min_width(header_text_w);
-                                        ui.set_max_width(header_text_w);
-                                        ui.label(
-                                            RichText::new("Alarm Adzan Otomatis")
-                                                .size(14.5)
-                                                .strong()
-                                                .color(tokens.on_surface),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                "Bunyi tepat waktu (independen dari bel sekolah, tanpa peringatan 5 menit).",
-                                            )
-                                            .size(11.5)
-                                            .color(tokens.on_surface_variant),
-                                        );
-                                    });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Alarm Adzan Otomatis")
+                                            .size(14.5)
+                                            .strong()
+                                            .color(tokens.on_surface),
+                                    );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let resp = theme::material_switch(
                                             ui,
@@ -3269,6 +3257,14 @@ impl BelApp {
                                         }
                                     });
                                 });
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Bunyi tepat waktu (independen dari bel sekolah, tanpa peringatan 5 menit).",
+                                    )
+                                    .size(11.5)
+                                    .color(tokens.on_surface_variant),
+                                );
 
                                 ui.add_space(10.0);
                                 theme::paint_hairline(ui, tokens.outline_variant);
@@ -3481,6 +3477,7 @@ impl BelApp {
                                     if vol_resp.changed() {
                                         config_changed = true;
                                     }
+                                    ui.add_space(4.0);
                                     let pct =
                                         (self.prayer_config.adzan_volume * 100.0).round() as u32;
                                     ui.label(
