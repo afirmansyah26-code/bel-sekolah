@@ -10,9 +10,10 @@
 //! (tidak pernah memblokir thread UI maupun scheduler bel sekolah).
 
 use crate::schedule::Schedule;
+use crate::scheduler;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,7 +142,6 @@ impl Default for PerPrayerAdzan {
 }
 
 impl PerPrayerAdzan {
-    #[allow(dead_code)]
     pub fn is_enabled(&self, prayer: PrayerName) -> bool {
         match prayer {
             PrayerName::Subuh => self.subuh,
@@ -329,6 +329,45 @@ impl PrayerCache {
         }
         None
     }
+}
+
+/// Evaluasi 5 waktu adzan hari ini memakai `scheduler::is_due(now, target, window_secs)`.
+/// Menghormati toggle global `adzan_enabled`, toggle per waktu sholat, kecocokan kota cache,
+/// dan kunci anti-bunyi-ganda per tanggal + nama sholat (`adzan|YYYY-MM-DD|subuh`).
+/// Tidak ada peringatan 5 menit untuk adzan (bunyi tepat waktu saja).
+pub fn due_adzan_prayers(
+    now: DateTime<Local>,
+    cache: &PrayerCache,
+    config: &PrayerConfig,
+    triggered_adzan: &HashSet<String>,
+    window_secs: i64,
+) -> Vec<(PrayerName, String, String)> {
+    if !config.adzan_enabled || !cache.matches_city(&config.city_id) {
+        return Vec::new();
+    }
+    let today = now.date_naive();
+    let Some(today_times) = cache.for_date(today) else {
+        return Vec::new();
+    };
+    let date_key = today.format("%Y-%m-%d").to_string();
+    let mut due = Vec::new();
+
+    for prayer in PrayerName::ALL {
+        if !config.per_prayer.is_enabled(prayer) {
+            continue;
+        }
+        let Some(t) = today_times.parsed_time_for(prayer) else {
+            continue;
+        };
+        let Some(target) = Local.from_local_datetime(&today.and_time(t)).single() else {
+            continue;
+        };
+        let key = format!("adzan|{date_key}|{}", prayer.key());
+        if !triggered_adzan.contains(&key) && scheduler::is_due(now, target, window_secs) {
+            due.push((prayer, today_times.time_for(prayer).to_string(), key));
+        }
+    }
+    due
 }
 
 /// Hasil fetch bulanan yang mengembalikan cache baru sekaligus catatan fallback bila terjadi.
@@ -1081,6 +1120,84 @@ mod tests {
         let next2 = cache.next_prayer(late_night).unwrap();
         assert_eq!(next2.name, PrayerName::Subuh);
         assert_eq!(next2.time_str, "04:07");
+    }
+
+    #[test]
+    fn due_adzan_fires_once_respects_toggles_and_is_independent_of_school_bells() {
+        let cache = PrayerCache {
+            city_id: "1225".to_string(),
+            city_name: "KOTA DEPOK".to_string(),
+            region: "JAWA BARAT".to_string(),
+            year: 2026,
+            month: 11,
+            source: SOURCE_MYQURAN.to_string(),
+            fetched_at: "2026-11-29 09:00:00".to_string(),
+            days: vec![PrayerTimes {
+                date: "2026-11-29".to_string(),
+                tanggal: "Minggu, 29/11/2026".to_string(),
+                imsak: "03:56".to_string(),
+                subuh: "04:06".to_string(),
+                terbit: "05:24".to_string(),
+                dhuha: "05:53".to_string(),
+                dzuhur: "11:45".to_string(),
+                ashar: "15:09".to_string(),
+                maghrib: "17:58".to_string(),
+                isya: "19:13".to_string(),
+            }],
+        };
+
+        let mut cfg = PrayerConfig {
+            city_id: "1225".to_string(),
+            city_name: "KOTA DEPOK".to_string(),
+            adzan_enabled: true,
+            per_prayer: PerPrayerAdzan::default(),
+            adzan_sound: String::new(),
+            adzan_volume: 1.0,
+        };
+        let dt = |h, m, s| {
+            Local
+                .from_local_datetime(
+                    &NaiveDate::from_ymd_opt(2026, 11, 29)
+                        .unwrap()
+                        .and_hms_opt(h, m, s)
+                        .unwrap(),
+                )
+                .single()
+                .unwrap()
+        };
+
+        let mut triggered = HashSet::new();
+        // 1 detik sebelum Dzuhur (11:44:59) -> belum jatuh tempo
+        assert!(due_adzan_prayers(dt(11, 44, 59), &cache, &cfg, &triggered, 10).is_empty());
+
+        // Tepat 11:45:00 -> Dzuhur jatuh tempo 1x
+        let due1 = due_adzan_prayers(dt(11, 45, 0), &cache, &cfg, &triggered, 10);
+        assert_eq!(due1.len(), 1);
+        assert_eq!(due1[0].0, PrayerName::Dzuhur);
+        assert_eq!(due1[0].1, "11:45");
+        triggered.insert(due1[0].2.clone());
+
+        // 3 detik kemudian (11:45:03) -> anti-bunyi-ganda mencegah bunyi kedua
+        assert!(due_adzan_prayers(dt(11, 45, 3), &cache, &cfg, &triggered, 10).is_empty());
+
+        // Bel sekolah terdekat (11:59) tetap independen di scheduler::is_due
+        assert!(scheduler::is_due(dt(11, 59, 0), dt(11, 59, 0), 10));
+
+        // Matikan Ashar saja -> Ashar tidak bunyi, Maghrib tetap bunyi
+        cfg.per_prayer.ashar = false;
+        assert!(due_adzan_prayers(dt(15, 9, 0), &cache, &cfg, &triggered, 10).is_empty());
+        let due_maghrib = due_adzan_prayers(dt(17, 58, 2), &cache, &cfg, &triggered, 10);
+        assert_eq!(due_maghrib.len(), 1);
+        assert_eq!(due_maghrib[0].0, PrayerName::Maghrib);
+
+        // Matikan global adzan_enabled -> Isya tidak bunyi
+        cfg.adzan_enabled = false;
+        assert!(due_adzan_prayers(dt(19, 13, 0), &cache, &cfg, &triggered, 10).is_empty());
+
+        // Kota config berbeda dari cache -> tidak bunyi jadwal kota lama
+        cfg.adzan_enabled = true;
+        cfg.city_id = "1301".to_string();
+        assert!(due_adzan_prayers(dt(19, 13, 0), &cache, &cfg, &triggered, 10).is_empty());
     }
 
     #[test]

@@ -68,6 +68,8 @@ struct SharedState {
     tray_quit: bool,
     alarms: Vec<Alarm>,
     special_dates: SpecialDates,
+    prayer_config: PrayerConfig,
+    prayer_cache: Option<PrayerCache>,
     pending_status: Option<String>,
     pending_logs: Vec<String>,
     pending_prayer_fetch: Option<Result<FetchMonthOutcome, String>>,
@@ -198,6 +200,8 @@ impl BelApp {
         let shared = Arc::new(Mutex::new(SharedState {
             alarms: schedule.alarms.clone(),
             special_dates: special_dates.clone(),
+            prayer_config: prayer_config.clone(),
+            prayer_cache: prayer_cache.clone(),
             ..Default::default()
         }));
         let scheduler_stop = Arc::new(AtomicBool::new(false));
@@ -414,6 +418,12 @@ impl BelApp {
                     month,
                 );
                 if let Ok(mut s) = shared.lock() {
+                    if let Ok(ref outcome) = res {
+                        if outcome.cache.city_id == s.prayer_config.city_id {
+                            let _ = outcome.cache.save();
+                            s.prayer_cache = Some(outcome.cache.clone());
+                        }
+                    }
                     s.pending_prayer_fetch = Some(res);
                 }
                 flag.store(false, Ordering::SeqCst);
@@ -574,9 +584,10 @@ fn spawn_scheduler_thread(
     let _ = std::thread::Builder::new()
         .name("bel-scheduler".to_string())
         .spawn(move || {
-            // Anti bunyi ganda: kunci "bell|id|yyyy-mm-dd HH:MM" / "warn|..."
+            // Anti bunyi ganda: kunci "bell|id|yyyy-mm-dd HH:MM" / "warn|..." / "adzan|yyyy-mm-dd|nama"
             let mut triggered_bell: HashSet<String> = HashSet::new();
             let mut triggered_warning: HashSet<String> = HashSet::new();
+            let mut triggered_adzan: HashSet<String> = HashSet::new();
             let mut last_date = Local::now().date_naive();
 
             while !stop.load(Ordering::Relaxed) {
@@ -585,13 +596,21 @@ fn spawn_scheduler_thread(
                 if today != last_date {
                     triggered_bell.clear();
                     triggered_warning.clear();
+                    triggered_adzan.clear();
                     last_date = today;
                 }
 
-                let (paused_date, alarms, special_dates) = match shared.lock() {
-                    Ok(s) => (s.paused_date, s.alarms.clone(), s.special_dates.clone()),
-                    Err(_) => break,
-                };
+                let (paused_date, alarms, special_dates, prayer_config, prayer_cache) =
+                    match shared.lock() {
+                        Ok(s) => (
+                            s.paused_date,
+                            s.alarms.clone(),
+                            s.special_dates.clone(),
+                            s.prayer_config.clone(),
+                            s.prayer_cache.clone(),
+                        ),
+                        Err(_) => break,
+                    };
 
                 if paused_date != Some(today) {
                     let is_special = special_dates.find_for_date(today).is_some();
@@ -678,6 +697,45 @@ fn spawn_scheduler_thread(
                             }
                             ctx.request_repaint();
                         }
+                    }
+                }
+
+                // 3) Alarm adzan (independen dari bel sekolah & jeda bel sekolah, tanpa peringatan 5 menit).
+                if let Some(ref cache) = prayer_cache {
+                    let due_prayers = prayer::due_adzan_prayers(
+                        now,
+                        cache,
+                        &prayer_config,
+                        &triggered_adzan,
+                        10,
+                    );
+                    for (pname, time_str, adzan_key) in due_prayers {
+                        triggered_adzan.insert(adzan_key);
+                        let msg = match audio
+                            .play_file(&prayer_config.adzan_sound, prayer_config.adzan_volume)
+                        {
+                            Ok(()) => format!(
+                                "Adzan {} ({}) — {}.",
+                                pname.label(),
+                                time_str,
+                                cache.city_name
+                            ),
+                            Err(e) => {
+                                audio.play_beep(prayer_config.adzan_volume);
+                                format!(
+                                    "Adzan {} ({}) (beep bawaan) — {}. File adzan: {e}",
+                                    pname.label(),
+                                    time_str,
+                                    cache.city_name
+                                )
+                            }
+                        };
+                        log::append(&msg);
+                        let stamped = format!("{} {}", Local::now().format("%H:%M:%S"), msg);
+                        if let Ok(mut s) = shared.lock() {
+                            s.pending_logs.push(stamped);
+                        }
+                        ctx.request_repaint();
                     }
                 }
 
@@ -833,10 +891,12 @@ impl eframe::App for BelApp {
         // Checkbox autostart: terapkan saat berubah.
         let autostart_before = self.autostart;
         self.draw_main(ctx);
-        // Sinkronkan perubahan jadwal & tanggal khusus ke thread scheduler.
+        // Sinkronkan perubahan jadwal, tanggal khusus, dan konfigurasi sholat ke thread scheduler.
         if let Ok(mut s) = self.shared.lock() {
             s.alarms = self.schedule.alarms.clone();
             s.special_dates = self.special_dates.clone();
+            s.prayer_config = self.prayer_config.clone();
+            s.prayer_cache = self.prayer_cache.clone();
         }
         if self.autostart != autostart_before {
             self.set_autostart(self.autostart);
