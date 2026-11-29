@@ -18,11 +18,14 @@ data/schedule.before-restore.json
 data/schedule.before-template.json
 data/templates/
 
-# File suara pribadi & backup lokal (pertahankan .gitkeep saja)
+# File suara pribadi & backup lokal (pertahankan .gitkeep dan contoh suara di samples/)
 data/sounds/*
 !data/sounds/.gitkeep
 assets/sounds/*
 !assets/sounds/.gitkeep
+!assets/sounds/samples/
+!assets/sounds/samples/*.wav
+!assets/sounds/samples/*.mp3
 assets/bel-sekolah-backup-*.json
 
 # File bantu internal tooling

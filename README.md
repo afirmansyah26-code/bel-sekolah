@@ -33,7 +33,7 @@ Kompilasi pertama kali akan mengunduh dependency crate dari crates.io (butuh kon
 
 ### 3. Cara Cepat Mencoba Fitur
 - **Dashboard & Mode Fokus:** Saat pertama dibuka, aplikasi langsung menampilkan **Dashboard** berisi jam digital besar, 2 kolom **Bel Berikutnya** & **Jadwal Berikutnya**, kartu **Jadwal Sholat** hari ini, kartu **Ayat Hari Ini** (teks Arab RTL, bacaan Latin, dan terjemahan Indonesia), serta **Informasi Hari Ini**. Klik **Mode Fokus** di kanan atas untuk tampilan layar penuh bersih.
-- **Catatan file audio:** File audio pribadi (`.mp3` / `.wav`) sengaja tidak disertakan di repositori ini. Jika ada jadwal contoh yang menunjuk ke file lokal, aplikasi akan menampilkan banner peringatan dan **otomatis memakai beep bawaan** agar bel tetap berbunyi. Untuk memakai suara sendiri, klik **Edit** pada baris alarm -> **Pilih...** (MP3/WAV) -> **Simpan Alarm** (file otomatis disalin ke `data/sounds/`).
+- **Suara contoh & suara sendiri:** Repositori dan paket rilis sudah menyertakan **5 contoh suara bel** di `assets/sounds/samples/` (*Bell Masuk, Bell Istirahat, Bell Pergantian Jam, Bell Pulang, Kring*). Untuk mengganti dengan suara sendiri (MP3/WAV), klik **Edit** pada baris alarm -> **Pilih...** -> **Simpan Alarm** (file otomatis disalin ke `data/sounds/`). Jika file suara kosong/hilang, aplikasi otomatis memakai **beep bawaan** agar bel tetap berbunyi.
 - **Tes cepat tanpa menunggu jam bel:**
   - Klik **Tes** di baris alarm untuk menguji suara alarm tersebut.
   - Klik **Tes Peringatan** di panel kiri (*Kontrol Bel*) atau di dalam modal *Tambah / Edit Alarm* untuk melihat popup peringatan desktop (tanpa suara, agar tidak mengganggu pengeras suara sekolah).
@@ -112,7 +112,9 @@ bel-sekolah/
     icon.png              # sumber ikon 512x512
     icon_32.rgba          # ikon tray 32x32
     icon_64.rgba          # ikon window & sidebar 64x64
-    sounds/.gitkeep       # folder opsional aset suara lokal (diabaikan git)
+    sounds/
+      .gitkeep            # folder aset suara lokal lainnya (diabaikan git)
+      samples/            # 5 file WAV contoh suara bel siap pakai
   data/
     schedule.json         # contoh jadwal bel (format JSON ramah manusia)
     prayer_config.json    # konfigurasi kota & alarm adzan (dibuat otomatis, diabaikan git)
