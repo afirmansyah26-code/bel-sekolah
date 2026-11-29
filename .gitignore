@@ -5,11 +5,14 @@
 *.exe
 *.msi
 
-# Data lokal, log, PIN, template turunan, dan backup otomatis
+# Data lokal, log, PIN, template turunan, cache sholat, dan backup otomatis
 data/bel.log
 data/pin.json
 data/theme.json
 data/special_dates.json
+data/prayer_config.json
+data/prayer_times.json
+data/prayer_cities.json
 data/schedule.before-restore.json
 data/schedule.before-template.json
 data/templates/

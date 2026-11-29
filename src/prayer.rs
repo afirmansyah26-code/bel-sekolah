@@ -1,0 +1,1156 @@
+//! Modul jadwal sholat & konfigurasi adzan (terpisah dari `schedule.json`).
+//!
+//! Sumber data:
+//! 1. Utama: MyQuran API v2 (`https://api.myquran.com/v2/sholat/...`, gratis tanpa API key).
+//! 2. Cadangan: API internal Kemenag SIHAT (`https://bimasislam.kemenag.go.id/api/sihat/...`),
+//!    hanya dipakai jika MyQuran gagal, dengan resolusi dinamis `provinsi -> kabko -> jadwal`
+//!    berdasarkan nama kota (tanpa hardcode token ID).
+//!
+//! Seluruh permintaan HTTP dijalankan secara sinkron lewat `ureq` pada thread background
+//! (tidak pernah memblokir thread UI maupun scheduler bel sekolah).
+
+use crate::schedule::Schedule;
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+
+pub const DEFAULT_CITY_ID: &str = "1301";
+pub const DEFAULT_CITY_NAME: &str = "KOTA JAKARTA";
+
+pub const SOURCE_MYQURAN: &str = "MyQuran API v2";
+pub const SOURCE_SIHAT: &str = "Kemenag SIHAT";
+
+const MYQURAN_CITIES_URL: &str = "https://api.myquran.com/v2/sholat/kota/semua";
+const MYQURAN_SCHEDULE_BASE: &str = "https://api.myquran.com/v2/sholat/jadwal";
+const SIHAT_BASE: &str = "https://bimasislam.kemenag.go.id/api/sihat";
+
+/// Lima waktu sholat wajib yang bisa memicu alarm adzan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrayerName {
+    Subuh,
+    Dzuhur,
+    Ashar,
+    Maghrib,
+    Isya,
+}
+
+impl PrayerName {
+    pub const ALL: [PrayerName; 5] = [
+        PrayerName::Subuh,
+        PrayerName::Dzuhur,
+        PrayerName::Ashar,
+        PrayerName::Maghrib,
+        PrayerName::Isya,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PrayerName::Subuh => "Subuh",
+            PrayerName::Dzuhur => "Dzuhur",
+            PrayerName::Ashar => "Ashar",
+            PrayerName::Maghrib => "Maghrib",
+            PrayerName::Isya => "Isya",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PrayerName::Subuh => "subuh",
+            PrayerName::Dzuhur => "dzuhur",
+            PrayerName::Ashar => "ashar",
+            PrayerName::Maghrib => "maghrib",
+            PrayerName::Isya => "isya",
+        }
+    }
+}
+
+/// Jadwal 8 waktu sholat untuk satu hari.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrayerTimes {
+    pub date: String, // "2026-11-29"
+    #[serde(default)]
+    pub tanggal: String, // "Minggu, 29/11/2026"
+    pub imsak: String,
+    pub subuh: String,
+    pub terbit: String,
+    pub dhuha: String,
+    pub dzuhur: String,
+    pub ashar: String,
+    pub maghrib: String,
+    pub isya: String,
+}
+
+impl PrayerTimes {
+    /// Ambil jam `"HH:MM"` untuk salah satu dari 5 waktu sholat wajib.
+    pub fn time_for(&self, prayer: PrayerName) -> &str {
+        match prayer {
+            PrayerName::Subuh => &self.subuh,
+            PrayerName::Dzuhur => &self.dzuhur,
+            PrayerName::Ashar => &self.ashar,
+            PrayerName::Maghrib => &self.maghrib,
+            PrayerName::Isya => &self.isya,
+        }
+    }
+
+    /// Parse jam `"HH:MM"` untuk salah satu waktu sholat wajib.
+    pub fn parsed_time_for(&self, prayer: PrayerName) -> Option<NaiveTime> {
+        parse_hhmm(self.time_for(prayer))
+    }
+
+    /// Daftar 8 waktu sholat harian untuk tampilan tabel/kartu.
+    #[allow(dead_code)]
+    pub fn all_eight(&self) -> [(&'static str, &str, Option<PrayerName>); 8] {
+        [
+            ("Imsak", &self.imsak, None),
+            ("Subuh", &self.subuh, Some(PrayerName::Subuh)),
+            ("Terbit", &self.terbit, None),
+            ("Dhuha", &self.dhuha, None),
+            ("Dzuhur", &self.dzuhur, Some(PrayerName::Dzuhur)),
+            ("Ashar", &self.ashar, Some(PrayerName::Ashar)),
+            ("Maghrib", &self.maghrib, Some(PrayerName::Maghrib)),
+            ("Isya", &self.isya, Some(PrayerName::Isya)),
+        ]
+    }
+}
+
+/// Toggle aktif/nonaktif adzan per waktu sholat wajib.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerPrayerAdzan {
+    pub subuh: bool,
+    pub dzuhur: bool,
+    pub ashar: bool,
+    pub maghrib: bool,
+    pub isya: bool,
+}
+
+impl Default for PerPrayerAdzan {
+    fn default() -> Self {
+        Self {
+            subuh: true,
+            dzuhur: true,
+            ashar: true,
+            maghrib: true,
+            isya: true,
+        }
+    }
+}
+
+impl PerPrayerAdzan {
+    #[allow(dead_code)]
+    pub fn is_enabled(&self, prayer: PrayerName) -> bool {
+        match prayer {
+            PrayerName::Subuh => self.subuh,
+            PrayerName::Dzuhur => self.dzuhur,
+            PrayerName::Ashar => self.ashar,
+            PrayerName::Maghrib => self.maghrib,
+            PrayerName::Isya => self.isya,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn enabled_mut(&mut self, prayer: PrayerName) -> &mut bool {
+        match prayer {
+            PrayerName::Subuh => &mut self.subuh,
+            PrayerName::Dzuhur => &mut self.dzuhur,
+            PrayerName::Ashar => &mut self.ashar,
+            PrayerName::Maghrib => &mut self.maghrib,
+            PrayerName::Isya => &mut self.isya,
+        }
+    }
+}
+
+/// Konfigurasi kota dan alarm adzan, disimpan terpisah di `data/prayer_config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrayerConfig {
+    pub city_id: String,
+    pub city_name: String,
+    pub adzan_enabled: bool,
+    pub per_prayer: PerPrayerAdzan,
+    pub adzan_sound: String,
+    pub adzan_volume: f32,
+}
+
+impl Default for PrayerConfig {
+    fn default() -> Self {
+        Self {
+            city_id: DEFAULT_CITY_ID.to_string(),
+            city_name: DEFAULT_CITY_NAME.to_string(),
+            adzan_enabled: true,
+            per_prayer: PerPrayerAdzan::default(),
+            adzan_sound: String::new(),
+            adzan_volume: 1.0,
+        }
+    }
+}
+
+impl PrayerConfig {
+    pub fn data_path() -> PathBuf {
+        Schedule::data_path().with_file_name("prayer_config.json")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::data_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
+                if cfg.city_id.trim().is_empty() {
+                    cfg.city_id = DEFAULT_CITY_ID.to_string();
+                }
+                if cfg.city_name.trim().is_empty() {
+                    cfg.city_name = DEFAULT_CITY_NAME.to_string();
+                }
+                cfg.adzan_volume = cfg.adzan_volume.clamp(0.0, 1.0);
+                return cfg;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::data_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        write_json_pretty(path, self)
+    }
+}
+
+/// Satu entri kota dari endpoint `/v2/sholat/kota/semua`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrayerCity {
+    pub id: String,
+    pub lokasi: String,
+}
+
+/// Cache jadwal sholat sebulan penuh di `data/prayer_times.json`.
+/// Menyimpan identitas kota & daerah agar ganti kota tidak pernah menampilkan jadwal kota lama.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrayerCache {
+    pub city_id: String,
+    pub city_name: String,
+    #[serde(default)]
+    pub region: String,
+    pub year: i32,
+    pub month: u32,
+    pub source: String,
+    pub fetched_at: String,
+    pub days: Vec<PrayerTimes>,
+}
+
+/// Informasi waktu sholat wajib berikutnya beserta timestamp lokalnya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct NextPrayer {
+    pub name: PrayerName,
+    pub time_str: String,
+    pub when: DateTime<Local>,
+}
+
+impl PrayerCache {
+    pub fn data_path() -> PathBuf {
+        Schedule::data_path().with_file_name("prayer_times.json")
+    }
+
+    pub fn load() -> Option<Self> {
+        Self::load_from(&Self::data_path())
+    }
+
+    pub fn load_from(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        let cache: Self = serde_json::from_str(&text).ok()?;
+        if cache.city_id.trim().is_empty() || cache.days.is_empty() {
+            return None;
+        }
+        Some(cache)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::data_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        write_json_pretty(path, self)
+    }
+
+    /// Apakah cache ini sesuai dengan kota & bulan yang diminta?
+    pub fn matches_month(&self, city_id: &str, year: i32, month: u32) -> bool {
+        self.city_id == city_id && self.year == year && self.month == month && !self.days.is_empty()
+    }
+
+    /// Apakah cache ini untuk kota yang sedang aktif (meski dari bulan sebelumnya saat offline)?
+    pub fn matches_city(&self, city_id: &str) -> bool {
+        self.city_id == city_id && !self.days.is_empty()
+    }
+
+    /// Ambil jadwal untuk tanggal tertentu (`YYYY-MM-DD`).
+    pub fn for_date(&self, date: NaiveDate) -> Option<&PrayerTimes> {
+        let key = date.format("%Y-%m-%d").to_string();
+        self.days.iter().find(|d| d.date == key)
+    }
+
+    /// Cari waktu sholat wajib berikutnya dari `now` (hari ini atau Subuh besok bila tersedia di cache).
+    #[allow(dead_code)]
+    pub fn next_prayer(&self, now: DateTime<Local>) -> Option<NextPrayer> {
+        let today = now.date_naive();
+        if let Some(today_times) = self.for_date(today) {
+            for prayer in PrayerName::ALL {
+                if let Some(t) = today_times.parsed_time_for(prayer) {
+                    if let Some(dt) = Local.from_local_datetime(&today.and_time(t)).single() {
+                        if dt > now {
+                            return Some(NextPrayer {
+                                name: prayer,
+                                time_str: today_times.time_for(prayer).to_string(),
+                                when: dt,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let tomorrow = today + Duration::days(1);
+        if let Some(tomorrow_times) = self.for_date(tomorrow) {
+            if let Some(t) = tomorrow_times.parsed_time_for(PrayerName::Subuh) {
+                if let Some(dt) = Local.from_local_datetime(&tomorrow.and_time(t)).single() {
+                    return Some(NextPrayer {
+                        name: PrayerName::Subuh,
+                        time_str: tomorrow_times.subuh.clone(),
+                        when: dt,
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Hasil fetch bulanan yang mengembalikan cache baru sekaligus catatan fallback bila terjadi.
+#[derive(Debug, Clone)]
+pub struct FetchMonthOutcome {
+    pub cache: PrayerCache,
+    pub fallback_reason: Option<String>,
+}
+
+/// Status tampilan fetch jadwal sholat (online, offline memakai cache, sedang memuat, atau gagal).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PrayerSyncStatus {
+    #[default]
+    Idle,
+    Fetching,
+    Online,
+    OfflineCache {
+        fetched_at: String,
+        error: String,
+    },
+    Error(String),
+}
+
+/// Path cache daftar kota MyQuran (`data/prayer_cities.json`).
+#[allow(dead_code)]
+pub fn cities_cache_path() -> PathBuf {
+    Schedule::data_path().with_file_name("prayer_cities.json")
+}
+
+#[allow(dead_code)]
+pub fn load_cached_cities() -> Vec<PrayerCity> {
+    load_cached_cities_from(&cities_cache_path())
+}
+
+#[allow(dead_code)]
+pub fn load_cached_cities_from(path: &Path) -> Vec<PrayerCity> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<PrayerCity>>(&s).ok())
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub fn save_cached_cities(cities: &[PrayerCity]) -> Result<(), String> {
+    write_json_pretty(&cities_cache_path(), cities)
+}
+
+fn build_http_agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new()
+        .map_err(|e| format!("gagal inisialisasi TLS Windows: {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .timeout_connect(StdDuration::from_secs(8))
+        .timeout_read(StdDuration::from_secs(15))
+        .timeout_write(StdDuration::from_secs(10))
+        .user_agent("BelSekolah/0.1 (Windows)")
+        .build())
+}
+
+fn http_get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("gagal HTTP GET {url}: {e}"))?;
+    resp.into_string()
+        .map_err(|e| format!("gagal membaca respons {url}: {e}"))
+}
+
+/// Ambil seluruh daftar kota dari MyQuran (`/v2/sholat/kota/semua`).
+#[allow(dead_code)]
+pub fn fetch_all_cities() -> Result<Vec<PrayerCity>, String> {
+    let agent = build_http_agent()?;
+    let body = http_get_text(&agent, MYQURAN_CITIES_URL)?;
+    parse_myquran_cities_json(&body)
+}
+
+/// Ambil jadwal sholat sebulan penuh untuk `(city_id, city_name, year, month)`:
+/// 1) Coba sumber utama **MyQuran API v2**.
+/// 2) Hanya jika MyQuran gagal, coba sumber cadangan **Kemenag SIHAT**
+///    (resolusi dinamis `provinsi -> kabko -> jadwal` berdasarkan nama kota).
+pub fn fetch_month_with_fallback(
+    city_id: &str,
+    city_name: &str,
+    region_hint: Option<&str>,
+    year: i32,
+    month: u32,
+) -> Result<FetchMonthOutcome, String> {
+    let agent = build_http_agent()?;
+    let fetched_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    match fetch_month_myquran(&agent, city_id, city_name, year, month, &fetched_at) {
+        Ok(cache) => Ok(FetchMonthOutcome {
+            cache,
+            fallback_reason: None,
+        }),
+        Err(myquran_err) => {
+            match fetch_month_sihat(
+                &agent,
+                city_id,
+                city_name,
+                region_hint,
+                year,
+                month,
+                &fetched_at,
+            ) {
+                Ok(cache) => Ok(FetchMonthOutcome {
+                    cache,
+                    fallback_reason: Some(myquran_err),
+                }),
+                Err(sihat_err) => Err(format!(
+                    "MyQuran gagal ({myquran_err}); cadangan Kemenag SIHAT juga gagal ({sihat_err})"
+                )),
+            }
+        }
+    }
+}
+
+fn fetch_month_myquran(
+    agent: &ureq::Agent,
+    city_id: &str,
+    fallback_city_name: &str,
+    year: i32,
+    month: u32,
+    fetched_at: &str,
+) -> Result<PrayerCache, String> {
+    let url = format!(
+        "{MYQURAN_SCHEDULE_BASE}/{}/{year}/{month:02}",
+        url_encode(city_id.trim())
+    );
+    let body = http_get_text(agent, &url)?;
+    parse_myquran_month_json(&body, city_id, fallback_city_name, year, month, fetched_at)
+}
+
+/// Fetch cadangan Kemenag SIHAT: selalu resolve `provinsi -> kabko -> jadwal` berdasarkan nama.
+/// Tidak pernah meng-hardcode token ID provinsi maupun kabko.
+fn fetch_month_sihat(
+    agent: &ureq::Agent,
+    city_id: &str,
+    city_name: &str,
+    region_hint: Option<&str>,
+    year: i32,
+    month: u32,
+    fetched_at: &str,
+) -> Result<PrayerCache, String> {
+    let prov_body = http_get_text(agent, &format!("{SIHAT_BASE}/provinsi"))?;
+    let mut provinces = parse_sihat_list_json(&prov_body)?;
+    if provinces.is_empty() {
+        return Err("daftar provinsi SIHAT kosong".to_string());
+    }
+
+    // Prioritaskan provinsi yang paling mungkin cocok (berdasarkan region_hint atau nama kota)
+    // agar tidak perlu menanyakan 34 provinsi jika bisa ketemu di 1-2 permintaan awal.
+    let target_city_norm = normalize_place_name(city_name);
+    let hint_norm = region_hint
+        .map(normalize_place_name)
+        .filter(|s| !s.is_empty());
+
+    provinces.sort_by_key(|p| {
+        let p_norm = normalize_place_name(&p.name);
+        if let Some(ref h) = hint_norm {
+            if p_norm == *h || p_norm.contains(h) || h.contains(&p_norm) {
+                return 0;
+            }
+        }
+        if target_city_norm.contains(&p_norm)
+            || (target_city_norm.contains("JAKARTA") && p_norm.contains("JAKARTA"))
+            || (target_city_norm.contains("YOGYAKARTA") && p_norm.contains("YOGYAKARTA"))
+        {
+            return 1;
+        }
+        2
+    });
+
+    let mut matched: Option<(SihatItem, SihatItem)> = None;
+    for prov in &provinces {
+        let url = format!("{SIHAT_BASE}/kabko?prov={}", url_encode(&prov.id));
+        let Ok(kabko_body) = http_get_text(agent, &url) else {
+            continue;
+        };
+        let Ok(kabkos) = parse_sihat_list_json(&kabko_body) else {
+            continue;
+        };
+        if let Some(found) = find_matching_sihat_kabko(&kabkos, city_name) {
+            matched = Some((prov.clone(), found));
+            break;
+        }
+    }
+
+    let Some((prov, kabko)) = matched else {
+        return Err(format!(
+            "kota '{city_name}' tidak ditemukan di daftar kabko Kemenag SIHAT"
+        ));
+    };
+
+    let jadwal_url = format!(
+        "{SIHAT_BASE}/jadwal?prov={}&kabko={}&thn={year}&bln={month}",
+        url_encode(&prov.id),
+        url_encode(&kabko.id)
+    );
+    let jadwal_body = http_get_text(agent, &jadwal_url)?;
+    parse_sihat_month_json(
+        &jadwal_body,
+        city_id,
+        &kabko.name,
+        &prov.name,
+        year,
+        month,
+        fetched_at,
+    )
+}
+
+// --- Parser JSON (dipisahkan agar dapat diuji penuh lewat unit test tanpa internet) ---
+
+#[derive(Deserialize)]
+struct MyQuranCitiesResp {
+    #[serde(default)]
+    data: Vec<MyQuranCityRaw>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranCityRaw {
+    id: serde_json::Value,
+    lokasi: String,
+}
+
+pub fn parse_myquran_cities_json(body: &str) -> Result<Vec<PrayerCity>, String> {
+    let parsed: MyQuranCitiesResp =
+        serde_json::from_str(body).map_err(|e| format!("JSON daftar kota tidak valid: {e}"))?;
+    let mut cities: Vec<PrayerCity> = parsed
+        .data
+        .into_iter()
+        .filter_map(|c| {
+            let id = json_value_to_string(&c.id)?;
+            let lokasi = c.lokasi.trim().to_string();
+            if id.is_empty() || lokasi.is_empty() {
+                None
+            } else {
+                Some(PrayerCity { id, lokasi })
+            }
+        })
+        .collect();
+    if cities.is_empty() {
+        return Err("daftar kota MyQuran kosong".to_string());
+    }
+    cities.sort_by(|a, b| a.lokasi.cmp(&b.lokasi));
+    Ok(cities)
+}
+
+#[derive(Deserialize)]
+struct MyQuranMonthResp {
+    #[serde(default)]
+    status: Option<bool>,
+    data: Option<MyQuranMonthData>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranMonthData {
+    #[serde(default)]
+    lokasi: String,
+    #[serde(default)]
+    daerah: String,
+    #[serde(default)]
+    jadwal: Vec<MyQuranDayRaw>,
+}
+
+#[derive(Deserialize)]
+struct MyQuranDayRaw {
+    #[serde(default)]
+    tanggal: String,
+    #[serde(default)]
+    imsak: String,
+    #[serde(default)]
+    subuh: String,
+    #[serde(default)]
+    terbit: String,
+    #[serde(default)]
+    dhuha: String,
+    #[serde(default)]
+    dzuhur: String,
+    #[serde(default)]
+    ashar: String,
+    #[serde(default)]
+    maghrib: String,
+    #[serde(default)]
+    isya: String,
+    #[serde(default)]
+    date: String,
+}
+
+pub fn parse_myquran_month_json(
+    body: &str,
+    city_id: &str,
+    fallback_city_name: &str,
+    year: i32,
+    month: u32,
+    fetched_at: &str,
+) -> Result<PrayerCache, String> {
+    let parsed: MyQuranMonthResp =
+        serde_json::from_str(body).map_err(|e| format!("JSON jadwal MyQuran tidak valid: {e}"))?;
+    if parsed.status == Some(false) {
+        return Err("MyQuran mengembalikan status=false".to_string());
+    }
+    let Some(data) = parsed.data else {
+        return Err("field 'data' MyQuran kosong".to_string());
+    };
+    let mut days: Vec<PrayerTimes> = data
+        .jadwal
+        .into_iter()
+        .filter_map(|d| {
+            let date = d.date.trim().to_string();
+            if date.is_empty() {
+                return None;
+            }
+            Some(PrayerTimes {
+                date,
+                tanggal: d.tanggal.trim().to_string(),
+                imsak: clean_hhmm(&d.imsak),
+                subuh: clean_hhmm(&d.subuh),
+                terbit: clean_hhmm(&d.terbit),
+                dhuha: clean_hhmm(&d.dhuha),
+                dzuhur: clean_hhmm(&d.dzuhur),
+                ashar: clean_hhmm(&d.ashar),
+                maghrib: clean_hhmm(&d.maghrib),
+                isya: clean_hhmm(&d.isya),
+            })
+        })
+        .collect();
+    if days.is_empty() {
+        return Err("daftar jadwal MyQuran kosong".to_string());
+    }
+    days.sort_by(|a, b| a.date.cmp(&b.date));
+
+    let city_name = if data.lokasi.trim().is_empty() {
+        fallback_city_name.to_string()
+    } else {
+        data.lokasi.trim().to_string()
+    };
+    Ok(PrayerCache {
+        city_id: city_id.to_string(),
+        city_name,
+        region: data.daerah.trim().to_string(),
+        year,
+        month,
+        source: SOURCE_MYQURAN.to_string(),
+        fetched_at: fetched_at.to_string(),
+        days,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SihatItem {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SihatListResp {
+    #[serde(default)]
+    data: Vec<SihatItem>,
+}
+
+fn parse_sihat_list_json(body: &str) -> Result<Vec<SihatItem>, String> {
+    let parsed: SihatListResp =
+        serde_json::from_str(body).map_err(|e| format!("JSON daftar SIHAT tidak valid: {e}"))?;
+    Ok(parsed
+        .data
+        .into_iter()
+        .filter(|i| !i.id.trim().is_empty() && !i.name.trim().is_empty())
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct SihatMonthResp {
+    #[serde(default)]
+    status: serde_json::Value,
+    #[serde(default)]
+    prov: String,
+    #[serde(default)]
+    kabko: String,
+    #[serde(default)]
+    data: BTreeMap<String, SihatDayRaw>,
+}
+
+#[derive(Deserialize)]
+struct SihatDayRaw {
+    #[serde(default)]
+    tanggal: String,
+    #[serde(default)]
+    imsak: String,
+    #[serde(default)]
+    subuh: String,
+    #[serde(default)]
+    terbit: String,
+    #[serde(default)]
+    dhuha: String,
+    #[serde(default)]
+    dzuhur: String,
+    #[serde(default)]
+    ashar: String,
+    #[serde(default)]
+    maghrib: String,
+    #[serde(default)]
+    isya: String,
+}
+
+pub fn parse_sihat_month_json(
+    body: &str,
+    city_id: &str,
+    fallback_city_name: &str,
+    fallback_region: &str,
+    year: i32,
+    month: u32,
+    fetched_at: &str,
+) -> Result<PrayerCache, String> {
+    let parsed: SihatMonthResp =
+        serde_json::from_str(body).map_err(|e| format!("JSON jadwal SIHAT tidak valid: {e}"))?;
+    let status_ok = match &parsed.status {
+        serde_json::Value::Number(n) => n.as_i64() == Some(1),
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => s == "1" || s.eq_ignore_ascii_case("true"),
+        _ => !parsed.data.is_empty(),
+    };
+    if !status_ok || parsed.data.is_empty() {
+        return Err("respons jadwal SIHAT kosong atau status gagal".to_string());
+    }
+
+    let days: Vec<PrayerTimes> = parsed
+        .data
+        .into_iter()
+        .map(|(date, d)| PrayerTimes {
+            date: date.trim().to_string(),
+            tanggal: d.tanggal.trim().to_string(),
+            imsak: clean_hhmm(&d.imsak),
+            subuh: clean_hhmm(&d.subuh),
+            terbit: clean_hhmm(&d.terbit),
+            dhuha: clean_hhmm(&d.dhuha),
+            dzuhur: clean_hhmm(&d.dzuhur),
+            ashar: clean_hhmm(&d.ashar),
+            maghrib: clean_hhmm(&d.maghrib),
+            isya: clean_hhmm(&d.isya),
+        })
+        .collect();
+
+    let city_name = if parsed.kabko.trim().is_empty() {
+        fallback_city_name.to_string()
+    } else {
+        parsed.kabko.trim().to_string()
+    };
+    let region = if parsed.prov.trim().is_empty() {
+        fallback_region.to_string()
+    } else {
+        parsed.prov.trim().to_string()
+    };
+
+    Ok(PrayerCache {
+        city_id: city_id.to_string(),
+        city_name,
+        region,
+        year,
+        month,
+        source: SOURCE_SIHAT.to_string(),
+        fetched_at: fetched_at.to_string(),
+        days,
+    })
+}
+
+fn find_matching_sihat_kabko(kabkos: &[SihatItem], city_name: &str) -> Option<SihatItem> {
+    let target = normalize_place_name(city_name);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(exact) = kabkos
+        .iter()
+        .find(|k| normalize_place_name(&k.name) == target)
+    {
+        return Some(exact.clone());
+    }
+    kabkos
+        .iter()
+        .find(|k| {
+            let kn = normalize_place_name(&k.name);
+            kn.contains(&target) || target.contains(&kn)
+        })
+        .cloned()
+}
+
+fn normalize_place_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn json_value_to_string(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn clean_hhmm(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(t) = parse_hhmm(s) {
+        t.format("%H:%M").to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn parse_hhmm(raw: &str) -> Option<NaiveTime> {
+    let s = raw.trim();
+    NaiveTime::parse_from_str(s, "%H:%M")
+        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M:%S"))
+        .ok()
+}
+
+fn write_json_pretty<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("gagal buat folder: {e}"))?;
+        }
+    }
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("gagal format JSON: {e}"))?;
+    fs::write(path, text).map_err(|e| format!("gagal menulis {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prayer_config_defaults_to_jakarta_1301_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("bel_prayer_cfg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("prayer_config.json");
+
+        let def = PrayerConfig::load_from(&path);
+        assert_eq!(def.city_id, "1301");
+        assert_eq!(def.city_name, "KOTA JAKARTA");
+        assert!(def.adzan_enabled);
+        assert!(def.per_prayer.subuh && def.per_prayer.dzuhur && def.per_prayer.isya);
+
+        let mut custom = def;
+        custom.city_id = "1225".to_string();
+        custom.city_name = "KOTA DEPOK".to_string();
+        custom.per_prayer.subuh = false;
+        custom.adzan_sound = "data/sounds/adzan.mp3".to_string();
+        custom.adzan_volume = 0.85;
+        custom.save_to(&path).unwrap();
+
+        let loaded = PrayerConfig::load_from(&path);
+        assert_eq!(loaded.city_id, "1225");
+        assert_eq!(loaded.city_name, "KOTA DEPOK");
+        assert!(!loaded.per_prayer.subuh);
+        assert!(loaded.per_prayer.dzuhur);
+        assert_eq!(loaded.adzan_sound, "data/sounds/adzan.mp3");
+        assert!((loaded.adzan_volume - 0.85).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_myquran_and_sihat_month_json_identically_and_cache_checks_city() {
+        let myquran = r#"{
+            "status": true,
+            "data": {
+                "id": 1225,
+                "lokasi": "KOTA DEPOK",
+                "daerah": "JAWA BARAT",
+                "jadwal": [
+                    {
+                        "tanggal": "Minggu, 29/11/2026",
+                        "imsak": "03:56",
+                        "subuh": "04:06",
+                        "terbit": "05:24",
+                        "dhuha": "05:53",
+                        "dzuhur": "11:45",
+                        "ashar": "15:09",
+                        "maghrib": "17:58",
+                        "isya": "19:13",
+                        "date": "2026-11-29"
+                    }
+                ]
+            }
+        }"#;
+        let sihat = r#"{
+            "status": 1,
+            "prov": "JAWA BARAT",
+            "kabko": "KOTA DEPOK",
+            "data": {
+                "2026-11-29": {
+                    "tanggal": "Minggu, 29/11/2026",
+                    "imsak": "03:56",
+                    "subuh": "04:06",
+                    "terbit": "05:24",
+                    "dhuha": "05:53",
+                    "dzuhur": "11:45",
+                    "ashar": "15:09",
+                    "maghrib": "17:58",
+                    "isya": "19:13"
+                }
+            }
+        }"#;
+
+        let c1 = parse_myquran_month_json(
+            myquran,
+            "1225",
+            "KOTA DEPOK",
+            2026,
+            11,
+            "2026-11-29 09:00:00",
+        )
+        .unwrap();
+        let c2 = parse_sihat_month_json(
+            sihat,
+            "1225",
+            "KOTA DEPOK",
+            "JAWA BARAT",
+            2026,
+            11,
+            "2026-11-29 09:00:00",
+        )
+        .unwrap();
+
+        assert_eq!(c1.source, SOURCE_MYQURAN);
+        assert_eq!(c2.source, SOURCE_SIHAT);
+        assert_eq!(c1.days, c2.days);
+        assert!(c1.matches_month("1225", 2026, 11));
+        assert!(!c1.matches_month("1301", 2026, 11));
+        assert!(!c1.matches_city("1301"));
+
+        let d = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let day = c1.for_date(d).unwrap();
+        assert_eq!(day.imsak, "03:56");
+        assert_eq!(day.subuh, "04:06");
+        assert_eq!(day.dzuhur, "11:45");
+        assert_eq!(day.isya, "19:13");
+    }
+
+    #[test]
+    fn url_encode_escapes_sihat_token_symbols() {
+        assert_eq!(url_encode("ab+c/d=e f"), "ab%2Bc%2Fd%3De%20f");
+        assert_eq!(url_encode("1301"), "1301");
+    }
+
+    #[test]
+    fn sihat_kabko_matching_ignores_punctuation_and_case() {
+        let items = vec![
+            SihatItem {
+                id: "tok1".to_string(),
+                name: "KAB. BOGOR".to_string(),
+            },
+            SihatItem {
+                id: "tok2".to_string(),
+                name: "KOTA DEPOK".to_string(),
+            },
+        ];
+        assert_eq!(
+            find_matching_sihat_kabko(&items, "kota depok").unwrap().id,
+            "tok2"
+        );
+        assert_eq!(
+            find_matching_sihat_kabko(&items, "KAB BOGOR").unwrap().id,
+            "tok1"
+        );
+    }
+
+    #[test]
+    fn next_prayer_finds_upcoming_today_and_tomorrow_subuh() {
+        let cache = PrayerCache {
+            city_id: "1301".to_string(),
+            city_name: "KOTA JAKARTA".to_string(),
+            region: "DKI JAKARTA".to_string(),
+            year: 2026,
+            month: 11,
+            source: SOURCE_MYQURAN.to_string(),
+            fetched_at: "2026-11-29 09:00:00".to_string(),
+            days: vec![
+                PrayerTimes {
+                    date: "2026-11-29".to_string(),
+                    tanggal: "Minggu, 29/11/2026".to_string(),
+                    imsak: "03:56".to_string(),
+                    subuh: "04:06".to_string(),
+                    terbit: "05:24".to_string(),
+                    dhuha: "05:53".to_string(),
+                    dzuhur: "11:45".to_string(),
+                    ashar: "15:09".to_string(),
+                    maghrib: "17:58".to_string(),
+                    isya: "19:13".to_string(),
+                },
+                PrayerTimes {
+                    date: "2026-11-30".to_string(),
+                    tanggal: "Senin, 30/11/2026".to_string(),
+                    imsak: "03:56".to_string(),
+                    subuh: "04:07".to_string(),
+                    terbit: "05:24".to_string(),
+                    dhuha: "05:53".to_string(),
+                    dzuhur: "11:45".to_string(),
+                    ashar: "15:09".to_string(),
+                    maghrib: "17:58".to_string(),
+                    isya: "19:13".to_string(),
+                },
+            ],
+        };
+
+        let morning = Local
+            .from_local_datetime(
+                &NaiveDate::from_ymd_opt(2026, 11, 29)
+                    .unwrap()
+                    .and_hms_opt(9, 0, 0)
+                    .unwrap(),
+            )
+            .single()
+            .unwrap();
+        let next1 = cache.next_prayer(morning).unwrap();
+        assert_eq!(next1.name, PrayerName::Dzuhur);
+        assert_eq!(next1.time_str, "11:45");
+
+        let late_night = Local
+            .from_local_datetime(
+                &NaiveDate::from_ymd_opt(2026, 11, 29)
+                    .unwrap()
+                    .and_hms_opt(21, 0, 0)
+                    .unwrap(),
+            )
+            .single()
+            .unwrap();
+        let next2 = cache.next_prayer(late_night).unwrap();
+        assert_eq!(next2.name, PrayerName::Subuh);
+        assert_eq!(next2.time_str, "04:07");
+    }
+
+    #[test]
+    #[ignore = "butuh koneksi internet live ke MyQuran & Kemenag SIHAT"]
+    fn live_fetch_jakarta_depok_and_sihat_fallback_match_spec() {
+        // 1) Daftar kota MyQuran mengandung 1301 (KOTA JAKARTA) dan 1225 (KOTA DEPOK)
+        let cities = fetch_all_cities().expect("fetch_all_cities gagal");
+        assert!(cities
+            .iter()
+            .any(|c| c.id == "1301" && c.lokasi.eq_ignore_ascii_case("KOTA JAKARTA")));
+        assert!(cities
+            .iter()
+            .any(|c| c.id == "1225" && c.lokasi.eq_ignore_ascii_case("KOTA DEPOK")));
+
+        // 2) Fetch MyQuran default Jakarta 2026-11
+        let jkt = fetch_month_with_fallback("1301", "KOTA JAKARTA", None, 2026, 11)
+            .expect("fetch Jakarta gagal");
+        assert_eq!(jkt.cache.source, SOURCE_MYQURAN);
+        assert_eq!(jkt.cache.city_id, "1301");
+        assert_eq!(jkt.cache.days.len(), 30);
+
+        // 3) Fetch MyQuran Depok 2026-11 dan verifikasi tanggal 29 Nov 2026 sesuai §2.3
+        let dpk = fetch_month_with_fallback("1225", "KOTA DEPOK", None, 2026, 11)
+            .expect("fetch Depok gagal");
+        assert_eq!(dpk.cache.source, SOURCE_MYQURAN);
+        let d29 = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let day_myq = dpk.cache.for_date(d29).expect("2026-11-29 tidak ada");
+        assert_eq!(day_myq.imsak, "03:56");
+        assert_eq!(day_myq.subuh, "04:06");
+        assert_eq!(day_myq.terbit, "05:24");
+        assert_eq!(day_myq.dhuha, "05:53");
+        assert_eq!(day_myq.dzuhur, "11:45");
+        assert_eq!(day_myq.ashar, "15:09");
+        assert_eq!(day_myq.maghrib, "17:58");
+        assert_eq!(day_myq.isya, "19:13");
+
+        // 4) Verifikasi cadangan Kemenag SIHAT (resolusi dinamis provinsi -> kabko -> jadwal)
+        let agent = build_http_agent().expect("build_http_agent gagal");
+        let sihat_dpk = fetch_month_sihat(
+            &agent,
+            "1225",
+            "KOTA DEPOK",
+            None,
+            2026,
+            11,
+            "2026-11-29 09:00:00",
+        )
+        .expect("fallback SIHAT Depok gagal");
+        assert_eq!(sihat_dpk.source, SOURCE_SIHAT);
+        let day_sihat = sihat_dpk.for_date(d29).expect("SIHAT 2026-11-29 tidak ada");
+        assert_eq!(day_sihat.imsak, day_myq.imsak);
+        assert_eq!(day_sihat.subuh, day_myq.subuh);
+        assert_eq!(day_sihat.terbit, day_myq.terbit);
+        assert_eq!(day_sihat.dhuha, day_myq.dhuha);
+        assert_eq!(day_sihat.dzuhur, day_myq.dzuhur);
+        assert_eq!(day_sihat.ashar, day_myq.ashar);
+        assert_eq!(day_sihat.maghrib, day_myq.maghrib);
+        assert_eq!(day_sihat.isya, day_myq.isya);
+
+        let sihat_jkt = fetch_month_sihat(
+            &agent,
+            "1301",
+            "KOTA JAKARTA",
+            None,
+            2026,
+            11,
+            "2026-11-29 09:00:00",
+        )
+        .expect("fallback SIHAT Jakarta gagal");
+        assert_eq!(sihat_jkt.source, SOURCE_SIHAT);
+        assert_eq!(sihat_jkt.days.len(), 30);
+    }
+}

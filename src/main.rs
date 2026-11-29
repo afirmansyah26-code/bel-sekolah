@@ -14,6 +14,7 @@
 
 mod audio;
 mod log;
+mod prayer;
 mod schedule;
 mod scheduler;
 mod theme;
@@ -23,8 +24,9 @@ mod ui;
 mod win32;
 
 use audio::{AudioControl, AudioPlayer};
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use egui::viewport::ViewportCommand;
+use prayer::{FetchMonthOutcome, PrayerCache, PrayerConfig, PrayerSyncStatus};
 use raw_window_handle::HasWindowHandle;
 use schedule::{Alarm, PinConfig, Schedule, SpecialDateMode, SpecialDates, Template};
 use std::collections::HashSet;
@@ -68,6 +70,7 @@ struct SharedState {
     special_dates: SpecialDates,
     pending_status: Option<String>,
     pending_logs: Vec<String>,
+    pending_prayer_fetch: Option<Result<FetchMonthOutcome, String>>,
     #[cfg(not(windows))]
     pending_warning_popup: Option<String>,
     #[cfg(not(windows))]
@@ -129,6 +132,12 @@ pub struct BelApp {
     pub edit_error: String,
     // Dialog konfirmasi hapus (alarm / tanggal khusus)
     pub pending_delete: Option<PendingDelete>,
+    // Jadwal sholat & adzan (modul terpisah dari schedule.json)
+    pub prayer_config: PrayerConfig,
+    pub prayer_cache: Option<PrayerCache>,
+    pub prayer_sync_status: PrayerSyncStatus,
+    prayer_fetching: Arc<AtomicBool>,
+    prayer_last_auto_key: Option<(String, i32, u32)>,
     // Tray, scheduler background & kontrol manual
     tray: Option<Tray>,
     tray_quit: bool,
@@ -159,6 +168,21 @@ impl BelApp {
         let special_dates = SpecialDates::load();
         let pin_config = PinConfig::load();
         let pin_locked = pin_config.is_set();
+        let prayer_config = PrayerConfig::load();
+        if !PrayerConfig::data_path().exists() {
+            let _ = prayer_config.save();
+        }
+        let prayer_cache = PrayerCache::load().filter(|c| c.matches_city(&prayer_config.city_id));
+        let today_init = Local::now().date_naive();
+        let cache_current_month = prayer_cache.as_ref().is_some_and(|c| {
+            c.matches_month(&prayer_config.city_id, today_init.year(), today_init.month())
+        });
+        let prayer_sync_status = if cache_current_month {
+            PrayerSyncStatus::Online
+        } else {
+            PrayerSyncStatus::Idle
+        };
+        let prayer_fetching = Arc::new(AtomicBool::new(false));
         let theme = ThemeConfig::load();
         theme::apply_fonts(&cc.egui_ctx, theme.font);
         theme.apply(&cc.egui_ctx);
@@ -221,6 +245,11 @@ impl BelApp {
             edit_enabled: true,
             edit_error: String::new(),
             pending_delete: None,
+            prayer_config,
+            prayer_cache,
+            prayer_sync_status,
+            prayer_fetching,
+            prayer_last_auto_key: None,
             tray: None,
             tray_quit: false,
             paused_date: None,
@@ -319,7 +348,82 @@ impl BelApp {
             app.push_log("PERINGATAN: tidak ada output audio terdeteksi.");
         }
         app.refresh_system_warnings();
+
+        // Muat jadwal sholat bulan berjalan di thread background bila cache belum cocok.
+        if let Some(cache) = app.prayer_cache.clone() {
+            if cache.matches_month(
+                &app.prayer_config.city_id,
+                today_init.year(),
+                today_init.month(),
+            ) {
+                app.prayer_last_auto_key = Some((
+                    app.prayer_config.city_id.clone(),
+                    today_init.year(),
+                    today_init.month(),
+                ));
+                app.push_log(&format!(
+                    "Jadwal sholat dimuat dari cache ({}): {} ({}-{:02}, {} hari).",
+                    cache.source,
+                    cache.city_name,
+                    cache.year,
+                    cache.month,
+                    cache.days.len()
+                ));
+            } else {
+                app.trigger_prayer_fetch(cc.egui_ctx.clone());
+            }
+        } else {
+            app.trigger_prayer_fetch(cc.egui_ctx.clone());
+        }
         app
+    }
+
+    /// Jalankan fetch jadwal sholat sebulan penuh di thread background (tidak memblokir UI).
+    pub fn trigger_prayer_fetch(&mut self, ctx: egui::Context) {
+        if self
+            .prayer_fetching
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let today = Local::now().date_naive();
+        let year = today.year();
+        let month = today.month();
+        let city_id = self.prayer_config.city_id.clone();
+        let city_name = self.prayer_config.city_name.clone();
+        let region_hint = self
+            .prayer_cache
+            .as_ref()
+            .filter(|c| c.city_id == city_id && !c.region.is_empty())
+            .map(|c| c.region.clone());
+
+        self.prayer_last_auto_key = Some((city_id.clone(), year, month));
+        self.prayer_sync_status = PrayerSyncStatus::Fetching;
+
+        let shared = Arc::clone(&self.shared);
+        let flag = Arc::clone(&self.prayer_fetching);
+        let spawn_res = std::thread::Builder::new()
+            .name("prayer-fetch".to_string())
+            .spawn(move || {
+                let res = prayer::fetch_month_with_fallback(
+                    &city_id,
+                    &city_name,
+                    region_hint.as_deref(),
+                    year,
+                    month,
+                );
+                if let Ok(mut s) = shared.lock() {
+                    s.pending_prayer_fetch = Some(res);
+                }
+                flag.store(false, Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawn_res {
+            self.prayer_fetching.store(false, Ordering::SeqCst);
+            self.prayer_sync_status =
+                PrayerSyncStatus::Error(format!("gagal memulai thread fetch: {e}"));
+        }
     }
 
     /// Evaluasi ulang peringatan sistem (file suara hilang / jadwal bentrok) dan catat yang baru ke log.
@@ -587,7 +691,8 @@ impl eframe::App for BelApp {
         // Repaint UI tiap ~500 ms saat jendela tampil (hemat CPU di PC low-end).
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
 
-        // Sinkronkan state, popup peringatan & log dari callback tray dan thread scheduler.
+        // Sinkronkan state, popup peringatan, hasil fetch sholat & log dari thread background.
+        let mut prayer_fetch_done: Option<Result<FetchMonthOutcome, String>> = None;
         if let Ok(mut s) = self.shared.lock() {
             for line in s.pending_logs.drain(..) {
                 self.log_lines.push(line);
@@ -598,6 +703,7 @@ impl eframe::App for BelApp {
             if let Some(st) = s.pending_status.take() {
                 self.status = st;
             }
+            prayer_fetch_done = s.pending_prayer_fetch.take();
             #[cfg(not(windows))]
             {
                 if let Some(text) = s.pending_warning_popup.take() {
@@ -621,6 +727,81 @@ impl eframe::App for BelApp {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
+        }
+
+        if let Some(result) = prayer_fetch_done {
+            match result {
+                Ok(outcome) => {
+                    if outcome.cache.city_id == self.prayer_config.city_id {
+                        if let Some(reason) = outcome.fallback_reason {
+                            self.push_log(&format!(
+                                "PERINGATAN: MyQuran gagal ({reason}), beralih ke cadangan {}.",
+                                outcome.cache.source
+                            ));
+                        }
+                        if let Err(e) = outcome.cache.save() {
+                            self.push_log(&format!(
+                                "PERINGATAN: gagal menyimpan data/prayer_times.json: {e}"
+                            ));
+                        }
+                        if !outcome.cache.city_name.is_empty()
+                            && outcome.cache.city_name != self.prayer_config.city_name
+                        {
+                            self.prayer_config.city_name = outcome.cache.city_name.clone();
+                            let _ = self.prayer_config.save();
+                        }
+                        self.push_log(&format!(
+                            "Jadwal sholat diperbarui ({}): {} ({}-{:02}, {} hari).",
+                            outcome.cache.source,
+                            outcome.cache.city_name,
+                            outcome.cache.year,
+                            outcome.cache.month,
+                            outcome.cache.days.len()
+                        ));
+                        self.prayer_cache = Some(outcome.cache);
+                        self.prayer_sync_status = PrayerSyncStatus::Online;
+                    }
+                }
+                Err(err) => {
+                    let city = self.prayer_config.city_name.clone();
+                    self.push_log(&format!(
+                        "PERINGATAN: gagal memuat jadwal sholat untuk {city}: {err}"
+                    ));
+                    if let Some(cache) = self
+                        .prayer_cache
+                        .as_ref()
+                        .filter(|c| c.matches_city(&self.prayer_config.city_id))
+                    {
+                        let fetched_at = cache.fetched_at.clone();
+                        self.prayer_sync_status = PrayerSyncStatus::OfflineCache {
+                            fetched_at: fetched_at.clone(),
+                            error: err,
+                        };
+                        self.push_log(&format!(
+                            "Jadwal sholat offline — memakai jadwal tersimpan ({fetched_at})."
+                        ));
+                    } else {
+                        self.prayer_sync_status = PrayerSyncStatus::Error(err);
+                    }
+                }
+            }
+        }
+
+        // Otomatis fetch ulang jika tanggal berganti bulan (satu kali per kombinasi kota/bulan).
+        let today_now = Local::now().date_naive();
+        let target_key = (
+            self.prayer_config.city_id.clone(),
+            today_now.year(),
+            today_now.month(),
+        );
+        if self.prayer_last_auto_key.as_ref() != Some(&target_key)
+            && !self
+                .prayer_cache
+                .as_ref()
+                .is_some_and(|c| c.matches_month(&target_key.0, target_key.1, target_key.2))
+            && !self.prayer_fetching.load(Ordering::Relaxed)
+        {
+            self.trigger_prayer_fetch(ctx.clone());
         }
 
         if self.tray_quit {
