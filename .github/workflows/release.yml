@@ -1,0 +1,151 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag rilis yang akan dibuat/diperbarui (contoh: v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Release Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $tag = "${{ github.ref_name }}".Trim()
+          }
+          $ver = $tag -replace '^v', ''
+          Write-Host "Release tag: $tag (version: $ver)"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo check and unit tests
+        shell: pwsh
+        run: |
+          cargo check --all-targets
+          cargo test
+
+      - name: Build optimized release binary
+        shell: pwsh
+        run: |
+          cargo build --release
+          $exe = (Resolve-Path 'target\release\bel-sekolah.exe').Path
+          $item = Get-Item $exe
+          Write-Host ("Release binary: {0:N2} MB ({1} bytes)" -f ($item.Length / 1MB), $item.Length)
+
+      - name: Assemble clean portable distribution bundle
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $dist = 'dist\BelSekolah'
+          if (Test-Path 'dist') { Remove-Item 'dist' -Recurse -Force }
+          New-Item -ItemType Directory -Path "$dist\assets","$dist\data\sounds" -Force | Out-Null
+
+          Copy-Item 'target\release\bel-sekolah.exe' "$dist\bel-sekolah.exe" -Force
+          Copy-Item 'assets\icon.ico' "$dist\assets\icon.ico" -Force
+          Copy-Item 'README.md' "$dist\README.md" -Force
+          foreach ($f in @('Pasang-BelSekolah.bat', 'Pasang-BelSekolah.ps1', 'Lepas-BelSekolah.bat', 'Lepas-BelSekolah.ps1')) {
+            Copy-Item "installer\$f" "$dist\$f" -Force
+          }
+
+          # Sertakan 5 contoh suara bel WAV ke data\sounds\
+          if (Test-Path 'assets\sounds\samples') {
+            Get-ChildItem 'assets\sounds\samples' -File | ForEach-Object {
+              Copy-Item $_.FullName "$dist\data\sounds\$($_.Name)" -Force
+            }
+          }
+
+          # Siapkan schedule.json publik yang bersih dan terhubung ke contoh suara bel
+          $sched = Get-Content 'data\schedule.json' -Raw | ConvertFrom-Json
+          $sched.alarms = @($sched.alarms | Where-Object { $_.name -ne 'TES TRAY' } | ForEach-Object {
+            $alarm = $_
+            switch ($alarm.name) {
+              'MASUK'               { $alarm.sound = 'data/sounds/Bell Masuk.wav' }
+              'ISTIRAHAT'           { $alarm.sound = 'data/sounds/Bell Istirahat.wav' }
+              'BEL MASUK KELAS'     { $alarm.sound = 'data/sounds/Bell Pergantian Jam.wav' }
+              'MASUK KELAS KEMBALI' { $alarm.sound = 'data/sounds/Bell Pergantian Jam.wav' }
+              'PULANG SEKOLAH'      { $alarm.sound = 'data/sounds/Bell Pulang.wav' }
+              'UPACARA'             { $alarm.sound = 'data/sounds/Kring.wav' }
+              'UPACARA PRAMUKA'     { $alarm.sound = 'data/sounds/Kring.wav' }
+              default               { $alarm.sound = '' }
+            }
+            $alarm
+          })
+          $sched | ConvertTo-Json -Depth 6 | Set-Content "$dist\data\schedule.json" -Encoding UTF8
+
+          foreach ($a in $sched.alarms) {
+            if ($a.sound -and -not (Test-Path (Join-Path $dist $a.sound))) {
+              throw "Contoh file suara tidak ditemukan di paket distribusi: $($a.sound)"
+            }
+          }
+
+          $zipPath = "dist\BelSekolah-$tag-win64-portable.zip"
+          Compress-Archive -Path $dist -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Host "Created portable ZIP: $zipPath"
+
+      - name: Compile Windows Installer with Inno Setup
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 7\ISCC.exe',
+            'C:\Program Files (x86)\Inno Setup 7\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            Write-Host 'Inno Setup tidak ditemukan, memasang lewat Chocolatey...'
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 7\ISCC.exe',
+              'C:\Program Files (x86)\Inno Setup 7\ISCC.exe'
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw 'ISCC.exe tidak ditemukan setelah instalasi Inno Setup.'
+          }
+
+          Write-Host "Using Inno Setup compiler: $iscc"
+          & $iscc "/DMyAppVersion=$ver" 'installer\BelSekolah.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-ChildItem 'dist' -File | Format-Table Name, Length -AutoSize
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Bel Sekolah ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/BelSekolah-Setup-${{ steps.meta.outputs.version }}-win64.exe
+            dist/BelSekolah-${{ steps.meta.outputs.tag }}-win64-portable.zip
