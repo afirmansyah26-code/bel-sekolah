@@ -151,6 +151,8 @@ pub struct BelApp {
     pub daily_verse: Option<CachedDailyVerse>,
     pub daily_verse_fetching: bool,
     pub daily_verse_offline: bool,
+    #[cfg(windows)]
+    pub arabic_verse_tex: Option<(String, u32, i32, [u8; 3], [u8; 3], egui::TextureHandle)>,
     prayer_fetching: Arc<AtomicBool>,
     prayer_cities_fetching: Arc<AtomicBool>,
     daily_verse_fetching_flag: Arc<AtomicBool>,
@@ -280,6 +282,8 @@ impl BelApp {
             daily_verse,
             daily_verse_fetching: false,
             daily_verse_offline: false,
+            #[cfg(windows)]
+            arabic_verse_tex: None,
             prayer_fetching,
             prayer_cities_fetching,
             daily_verse_fetching_flag,
@@ -412,10 +416,11 @@ impl BelApp {
         }
 
         // Muat Ayat Hari Ini dari MyQuran (/v2/quran/ayat/acak) 1x per hari di thread background.
+        // Bila cache lama belum memiliki teks Arab, segarkan sekali agar huruf Arab langsung tampil.
         if app
             .daily_verse
             .as_ref()
-            .is_some_and(|v| v.is_for_date(today_init))
+            .is_some_and(|v| v.is_for_date(today_init) && !v.arab.trim().is_empty())
         {
             app.daily_verse_last_auto_date = Some(today_init);
         } else {

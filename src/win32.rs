@@ -166,6 +166,38 @@ extern "system" {
     ) -> i32;
     fn MoveToEx(hdc: isize, x: i32, y: i32, prev: *mut Point) -> i32;
     fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn CreateDIBSection(
+        hdc: isize,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut u8,
+        h_section: isize,
+        offset: u32,
+    ) -> isize;
+    fn GdiFlush() -> i32;
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    header: BitmapInfoHeader,
+    colors: [u32; 1],
 }
 
 #[link(name = "dwmapi")]
@@ -977,4 +1009,195 @@ pub fn show_warning_popup(text: String) {
                 DispatchMessageW(&msg);
             }
         });
+}
+
+/// Render teks Arab (RTL, sambung huruf kontekstual, harakat, & word-wrap penuh lewat
+/// Windows GDI/Uniscribe `DrawTextW`) ke buffer RGBA 32-bit untuk ditampilkan di `egui`.
+/// Menggunakan font `Calibri` bawaan Windows 10/11 yang mendukung harakat Al-Qur'an rapi.
+pub fn render_arabic_rgba(
+    text: &str,
+    max_width_px: u32,
+    font_height_px: i32,
+    fg_rgb: (u8, u8, u8),
+    bg_rgb: (u8, u8, u8),
+) -> Option<(usize, usize, Vec<u8>)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_width_px < 48 || font_height_px < 12 {
+        return None;
+    }
+
+    fn wide_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    const DT_RIGHT_FLAG: u32 = 0x0002;
+    const DT_WORDBREAK_FLAG: u32 = 0x0010;
+    const DT_CALCRECT_FLAG: u32 = 0x0400;
+    const DT_NOPREFIX_FLAG: u32 = 0x0800;
+    const DT_RTLREADING_FLAG: u32 = 0x0002_0000;
+    const TRANSPARENT_MODE: i32 = 1;
+    const ANTIALIASED_QUALITY: u32 = 4;
+
+    let text_w = wide_nul(trimmed);
+    let face_w = wide_nul("Calibri");
+    let width_i32 = max_width_px.min(2400) as i32;
+    let pad_y: i32 = (font_height_px / 4).clamp(6, 14);
+
+    unsafe {
+        let hdc = CreateCompatibleDC(0);
+        if hdc == 0 {
+            return None;
+        }
+        let hfont = CreateFontW(
+            -font_height_px,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1, // DEFAULT_CHARSET
+            0,
+            0,
+            ANTIALIASED_QUALITY,
+            0,
+            face_w.as_ptr(),
+        );
+        if hfont == 0 {
+            DeleteDC(hdc);
+            return None;
+        }
+        let old_font = SelectObject(hdc, hfont);
+
+        // 1) Ukur tinggi hasil word-wrap RTL
+        let mut calc = Rect {
+            left: 0,
+            top: 0,
+            right: width_i32,
+            bottom: 0,
+        };
+        DrawTextW(
+            hdc,
+            text_w.as_ptr(),
+            -1,
+            &mut calc,
+            DT_CALCRECT_FLAG
+                | DT_RIGHT_FLAG
+                | DT_WORDBREAK_FLAG
+                | DT_NOPREFIX_FLAG
+                | DT_RTLREADING_FLAG,
+        );
+        let measured_h = calc.bottom.clamp(font_height_px, 1200);
+        let height_i32 = measured_h + pad_y * 2;
+
+        // 2) Buat top-down 32-bit BGRA DIB section
+        let bmi = BitmapInfo {
+            header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: width_i32,
+                bi_height: -height_i32, // negatif = top-down
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0, // BI_RGB
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            colors: [0],
+        };
+        let mut bits_ptr: *mut u8 = std::ptr::null_mut();
+        let hbmp = CreateDIBSection(hdc, &bmi, 0, &mut bits_ptr, 0, 0);
+        if hbmp == 0 || bits_ptr.is_null() {
+            SelectObject(hdc, old_font);
+            DeleteObject(hfont);
+            DeleteDC(hdc);
+            return None;
+        }
+        let old_bmp = SelectObject(hdc, hbmp);
+
+        // 3) Isi latar sesuai warna kartu tema lalu gambar teks Arab RTL
+        let bg_colorref =
+            (bg_rgb.0 as u32) | ((bg_rgb.1 as u32) << 8) | ((bg_rgb.2 as u32) << 16);
+        let fg_colorref =
+            (fg_rgb.0 as u32) | ((fg_rgb.1 as u32) << 8) | ((fg_rgb.2 as u32) << 16);
+        let hbrush = CreateSolidBrush(bg_colorref);
+        let full_rc = Rect {
+            left: 0,
+            top: 0,
+            right: width_i32,
+            bottom: height_i32,
+        };
+        FillRect(hdc, &full_rc, hbrush);
+        DeleteObject(hbrush);
+
+        SetBkMode(hdc, TRANSPARENT_MODE);
+        SetTextColor(hdc, fg_colorref);
+
+        let mut draw_rc = Rect {
+            left: 0,
+            top: pad_y,
+            right: width_i32,
+            bottom: height_i32 - pad_y,
+        };
+        DrawTextW(
+            hdc,
+            text_w.as_ptr(),
+            -1,
+            &mut draw_rc,
+            DT_RIGHT_FLAG | DT_WORDBREAK_FLAG | DT_NOPREFIX_FLAG | DT_RTLREADING_FLAG,
+        );
+        GdiFlush();
+
+        let w = width_i32 as usize;
+        let h = height_i32 as usize;
+        let total_px = w * h;
+        let src = std::slice::from_raw_parts(bits_ptr, total_px * 4);
+        let mut rgba = vec![0u8; total_px * 4];
+        for i in 0..total_px {
+            let off = i * 4;
+            rgba[off] = src[off + 2]; // R
+            rgba[off + 1] = src[off + 1]; // G
+            rgba[off + 2] = src[off]; // B
+            rgba[off + 3] = 255; // Opaque sesuai warna kartu tema
+        }
+
+        SelectObject(hdc, old_bmp);
+        SelectObject(hdc, old_font);
+        DeleteObject(hbmp);
+        DeleteObject(hfont);
+        DeleteDC(hdc);
+
+        Some((w, h, rgba))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_arabic_rgba;
+
+    #[test]
+    fn arabic_gdi_renderer_draws_visible_rtl_pixels() {
+        let (w, h, rgba) = render_arabic_rgba(
+            "بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ",
+            480,
+            30,
+            (24, 24, 24),
+            (245, 238, 235),
+        )
+        .expect("render_arabic_rgba harus mengembalikan gambar");
+        assert_eq!(w, 480);
+        assert!(h >= 30);
+        assert_eq!(rgba.len(), w * h * 4);
+        let ink_pixels = rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] < 180 || px[1] < 180 || px[2] < 180)
+            .count();
+        assert!(
+            ink_pixels > 80,
+            "harus ada piksel huruf Arab yang tergambar (terdeteksi {ink_pixels})"
+        );
+    }
 }

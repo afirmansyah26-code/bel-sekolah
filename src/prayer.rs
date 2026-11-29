@@ -563,6 +563,8 @@ pub struct CachedDailyVerse {
     pub date: String,      // "2026-11-29"
     pub reference: String, // "QS. 'Abasa [80]: 22"
     #[serde(default)]
+    pub arab: String,
+    #[serde(default)]
     pub latin: String,
     pub text: String,
     #[serde(default)]
@@ -648,6 +650,8 @@ struct MyQuranSuratNama {
 #[derive(Deserialize)]
 struct MyQuranAyatBody {
     #[serde(default)]
+    arab: String,
+    #[serde(default)]
     surah: serde_json::Value,
     #[serde(default)]
     ayah: serde_json::Value,
@@ -700,6 +704,7 @@ pub fn parse_myquran_random_ayat_json(
     Ok(CachedDailyVerse {
         date: today.format("%Y-%m-%d").to_string(),
         reference,
+        arab: ayat.arab.trim().to_string(),
         latin: sanitize_latin_for_ui(ayat.latin.trim()),
         text,
         source: SOURCE_MYQURAN.to_string(),
@@ -1602,6 +1607,7 @@ mod tests {
                     }
                 },
                 "ayat": {
+                    "arab": "ثُمَّ اِذَا شَاۤءَ اَنْشَرَهٗۗ",
                     "ayah": "22",
                     "surah": "80",
                     "latin": "Summa iza sya'a ansyarah(u).",
@@ -1613,6 +1619,7 @@ mod tests {
         let parsed =
             parse_myquran_random_ayat_json(sample, today, "2026-11-29 09:50:00").unwrap();
         assert_eq!(parsed.reference, "QS. 'Abasa [80]: 22");
+        assert!(!parsed.arab.is_empty());
         assert_eq!(parsed.latin, "Summa iza sya'a ansyarah(u).");
         assert_eq!(
             parsed.text,

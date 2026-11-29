@@ -1883,6 +1883,11 @@ impl BelApp {
                                     .as_ref()
                                     .map(|v| v.text.as_str())
                                     .unwrap_or(fallback_verse.text);
+                                #[cfg(windows)]
+                                let verse_arab = online_verse
+                                    .as_ref()
+                                    .map(|v| v.arab.as_str())
+                                    .unwrap_or("");
                                 let verse_latin = online_verse
                                     .as_ref()
                                     .map(|v| prayer::sanitize_latin_for_ui(&v.latin))
@@ -1977,10 +1982,90 @@ impl BelApp {
                                         ui.add_space(if wide { 12.0 } else { 10.0 });
 
                                         // Blok kutipan dengan garis aksen vertikal kiri 3 px
+                                        let quote_max_w = (right_inner_w - 18.0).max(180.0);
+                                        #[cfg(windows)]
+                                        let arab_tex_info: Option<(egui::TextureId, Vec2)> =
+                                            if !verse_arab.trim().is_empty() {
+                                                let ppp = ctx.pixels_per_point().max(1.0);
+                                                let q_logical =
+                                                    ((quote_max_w / 16.0).floor() * 16.0).max(176.0);
+                                                let w_px = (q_logical * ppp).round() as u32;
+                                                let font_px =
+                                                    ((if wide { 31.0 } else { 25.0 }) * ppp)
+                                                        .round() as i32;
+                                                let fg = [
+                                                    tokens.on_surface.r(),
+                                                    tokens.on_surface.g(),
+                                                    tokens.on_surface.b(),
+                                                ];
+                                                let bg = [
+                                                    tokens.surface_container.r(),
+                                                    tokens.surface_container.g(),
+                                                    tokens.surface_container.b(),
+                                                ];
+                                                let needs_render = match &self.arabic_verse_tex {
+                                                    Some((t, w, f, c1, c2, _)) => {
+                                                        t != verse_arab
+                                                            || *w != w_px
+                                                            || *f != font_px
+                                                            || *c1 != fg
+                                                            || *c2 != bg
+                                                    }
+                                                    None => true,
+                                                };
+                                                if needs_render {
+                                                    if let Some((rw, rh, rgba)) =
+                                                        crate::win32::render_arabic_rgba(
+                                                            verse_arab,
+                                                            w_px,
+                                                            font_px,
+                                                            (fg[0], fg[1], fg[2]),
+                                                            (bg[0], bg[1], bg[2]),
+                                                        )
+                                                    {
+                                                        let img =
+                                                            egui::ColorImage::from_rgba_unmultiplied(
+                                                                [rw, rh],
+                                                                &rgba,
+                                                            );
+                                                        let tex = ctx.load_texture(
+                                                            "daily_verse_arab",
+                                                            img,
+                                                            egui::TextureOptions::LINEAR,
+                                                        );
+                                                        self.arabic_verse_tex = Some((
+                                                            verse_arab.to_string(),
+                                                            w_px,
+                                                            font_px,
+                                                            fg,
+                                                            bg,
+                                                            tex,
+                                                        ));
+                                                    }
+                                                }
+                                                self.arabic_verse_tex.as_ref().map(|(_, _, _, _, _, tex)| {
+                                                    let sz = tex.size();
+                                                    (
+                                                        tex.id(),
+                                                        Vec2::new(
+                                                            sz[0] as f32 / ppp,
+                                                            sz[1] as f32 / ppp,
+                                                        ),
+                                                    )
+                                                })
+                                            } else {
+                                                None
+                                            };
+
                                         let quote_resp = ui.horizontal_top(|ui| {
                                             ui.add_space(14.0);
                                             ui.vertical(|ui| {
-                                                ui.set_max_width((right_inner_w - 18.0).max(160.0));
+                                                ui.set_max_width(quote_max_w);
+                                                #[cfg(windows)]
+                                                if let Some((tid, size)) = arab_tex_info {
+                                                    ui.add(egui::Image::new((tid, size)));
+                                                    ui.add_space(6.0);
+                                                }
                                                 if !verse_latin.is_empty() {
                                                     ui.label(
                                                         RichText::new(&verse_latin)
