@@ -6,6 +6,7 @@
 //! - `Tanggal Khusus`: format tanggal Indonesia (`DD-MM-YYYY`) dengan pratinjau langsung.
 //! - `Pengaturan`: 4 kartu Material 2 kolom dengan lebar dan tepi sejajar presisi.
 
+use crate::prayer::{self, PrayerSyncStatus};
 use crate::schedule::{
     Alarm, Days, Schedule, SpecialDate, SpecialDateMode, Template, TEMPLATE_PRESETS,
 };
@@ -46,6 +47,7 @@ impl BelApp {
             .frame(central_frame)
             .show(ctx, |ui| match self.active_tab {
                 AppTab::Schedule => self.draw_schedule_view(ui, &tokens),
+                AppTab::Prayer => self.draw_prayer_view(ctx, ui, &tokens),
                 AppTab::Dashboard => self.draw_dashboard_view(ui, &tokens),
                 AppTab::SpecialDates => self.draw_special_dates_view(ui, &tokens),
                 AppTab::Settings => self.draw_settings_view(ctx, ui, &tokens),
@@ -142,7 +144,7 @@ impl BelApp {
                         );
                     });
 
-                ui.add_space(16.0);
+                ui.add_space(10.0);
                 ui.label(
                     RichText::new("Navigasi")
                         .size(11.5)
@@ -169,6 +171,24 @@ impl BelApp {
                         self.status.clear();
                     }
                     self.active_tab = AppTab::Schedule;
+                }
+                if theme::sidebar_nav_item(
+                    ui,
+                    "Jadwal Sholat",
+                    None,
+                    self.active_tab == AppTab::Prayer,
+                    tokens,
+                )
+                .clicked()
+                {
+                    if self.active_tab != AppTab::Prayer {
+                        self.status.clear();
+                    }
+                    self.active_tab = AppTab::Prayer;
+                    self.editing = false;
+                    if self.prayer_cities.is_empty() && !self.prayer_cities_loading {
+                        self.trigger_prayer_cities_fetch(ctx.clone());
+                    }
                 }
                 if theme::sidebar_nav_item(
                     ui,
@@ -220,9 +240,9 @@ impl BelApp {
                 }
 
                 // Dorong blok kontrol bawah rapi dengan ruang napas lega di tepi bawah sidebar
-                let pin_extra = if self.pin_config.is_set() { 44.0 } else { 0.0 };
-                let bottom_block_h = 212.0 + pin_extra;
-                let spacer = (ui.available_height() - bottom_block_h).max(12.0);
+                let pin_extra = if self.pin_config.is_set() { 40.0 } else { 0.0 };
+                let bottom_block_h = 208.0 + pin_extra;
+                let spacer = (ui.available_height() - bottom_block_h).max(8.0);
                 ui.add_space(spacer);
 
                 if self.pin_config.is_set() {
@@ -1179,7 +1199,7 @@ impl BelApp {
         });
 
         ui.vertical_centered(|ui| {
-            ui.add_space(26.0);
+            ui.add_space(16.0);
             ui.label(
                 RichText::new(format_tanggal_id(&now))
                     .size(20.0)
@@ -1190,7 +1210,7 @@ impl BelApp {
                 RichText::new(now.format("%H:%M:%S").to_string())
                     .monospace()
                     .strong()
-                    .size(86.0)
+                    .size(82.0)
                     .color(tokens.on_surface),
             );
 
@@ -1284,7 +1304,7 @@ impl BelApp {
                 });
 
             if !paused && next.len() > 1 {
-                ui.add_space(18.0);
+                ui.add_space(14.0);
                 ui.label(
                     RichText::new("Jadwal berikutnya")
                         .size(12.0)
@@ -1301,6 +1321,56 @@ impl BelApp {
                         .size(14.5)
                         .color(tokens.on_surface),
                     );
+                }
+            }
+
+            // Ringkasan jadwal sholat hari ini di Dashboard
+            if let Some(cache) = self
+                .prayer_cache
+                .as_ref()
+                .filter(|c| c.matches_city(&self.prayer_config.city_id))
+            {
+                let next_p = cache.next_prayer(now);
+                let today_p = cache.for_date(now.date_naive());
+                if next_p.is_some() || today_p.is_some() {
+                    ui.add_space(14.0);
+                    theme::tonal_card_frame(tokens, 10)
+                        .inner_margin(Margin::symmetric(20, 10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(460.0);
+                            ui.vertical_centered(|ui| {
+                                if let Some(np) = next_p {
+                                    let secs = (np.when - now).num_seconds().max(0);
+                                    let cd = format_countdown(secs);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Sholat berikutnya: {} {}  (dalam {cd})",
+                                            np.name.label(),
+                                            np.time_str
+                                        ))
+                                        .strong()
+                                        .size(14.5)
+                                        .color(tokens.primary),
+                                    );
+                                }
+                                if let Some(tp) = today_p {
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  |  Subuh {}  •  Dzuhur {}  •  Ashar {}  •  Maghrib {}  •  Isya {}",
+                                            cache.city_name,
+                                            tp.subuh,
+                                            tp.dzuhur,
+                                            tp.ashar,
+                                            tp.maghrib,
+                                            tp.isya
+                                        ))
+                                        .size(12.0)
+                                        .color(tokens.on_surface_variant),
+                                    );
+                                }
+                            });
+                        });
                 }
             }
 
@@ -1324,6 +1394,931 @@ impl BelApp {
                 }
             }
         });
+    }
+
+    /// Halaman 2: `Jadwal Sholat` (8 waktu hari ini, hitung mundur, pemilih kota & pengaturan adzan).
+    fn draw_prayer_view(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        tokens: &PaletteTokens,
+    ) {
+        let now = Local::now();
+        let today = now.date_naive();
+        let locked = self.pin_locked;
+        let lock_hint = "Pengaturan terkunci. Buka kunci dengan PIN di panel kiri.";
+        let fetching = self.is_prayer_fetching();
+
+        let active_cache = self
+            .prayer_cache
+            .as_ref()
+            .filter(|c| c.matches_city(&self.prayer_config.city_id))
+            .cloned();
+        let today_times = active_cache.as_ref().and_then(|c| c.for_date(today)).cloned();
+        let next_prayer = active_cache.as_ref().and_then(|c| c.next_prayer(now));
+        let next_today_name = next_prayer
+            .as_ref()
+            .filter(|np| np.when.date_naive() == today)
+            .map(|np| np.name);
+
+        // --- Header halaman ---
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Jadwal Sholat")
+                        .size(20.0)
+                        .strong()
+                        .color(tokens.on_surface),
+                );
+                let region_suffix = active_cache
+                    .as_ref()
+                    .filter(|c| !c.region.is_empty())
+                    .map(|c| format!(" ({})", c.region))
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!(
+                        "{}{}  |  {}",
+                        self.prayer_config.city_name,
+                        region_suffix,
+                        format_tanggal_id(&now)
+                    ))
+                    .size(13.0)
+                    .color(tokens.on_surface_variant),
+                );
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let refresh_lbl = if fetching {
+                    "Memuat jadwal..."
+                } else {
+                    "Perbarui Jadwal"
+                };
+                if ui
+                    .add_enabled(
+                        !fetching,
+                        theme::filled_button(refresh_lbl, tokens).min_size(Vec2::new(124.0, 32.0)),
+                    )
+                    .on_hover_text("Ambil ulang jadwal sholat bulan ini dari MyQuran / Kemenag SIHAT")
+                    .clicked()
+                {
+                    self.trigger_prayer_fetch(ctx.clone());
+                    if self.prayer_cities.is_empty() && !self.prayer_cities_loading {
+                        self.trigger_prayer_cities_fetch(ctx.clone());
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- Status sumber data / offline / error ---
+        match &self.prayer_sync_status {
+            PrayerSyncStatus::OfflineCache { fetched_at, .. } => {
+                Frame::new()
+                    .fill(tokens.warning_container)
+                    .stroke(Stroke::new(1.0_f32, tokens.warning))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Offline — memakai jadwal tersimpan ({fetched_at})."
+                                ))
+                                .strong()
+                                .size(12.5)
+                                .color(tokens.on_warning_container),
+                            );
+                            if let Some(ref c) = active_cache {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Sumber cache: {} ({} hari). Bel sekolah tetap berjalan normal.",
+                                        c.source,
+                                        c.days.len()
+                                    ))
+                                    .size(12.0)
+                                    .color(tokens.on_warning_container),
+                                );
+                            }
+                        });
+                    });
+                ui.add_space(10.0);
+            }
+            PrayerSyncStatus::Error(err) => {
+                let err_bg = if tokens.dark_mode {
+                    Color32::from_rgba_unmultiplied(242, 139, 130, 26)
+                } else {
+                    Color32::from_rgba_unmultiplied(179, 38, 30, 18)
+                };
+                Frame::new()
+                    .fill(err_bg)
+                    .stroke(Stroke::new(1.0_f32, tokens.error))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Jadwal sholat belum dapat dimuat (tidak ada cache lokal).")
+                                .strong()
+                                .size(12.5)
+                                .color(tokens.error),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Detail: {err}. Bel sekolah tetap berjalan normal; periksa internet lalu klik Perbarui Jadwal."
+                            ))
+                            .size(12.0)
+                            .color(tokens.on_surface),
+                        );
+                    });
+                ui.add_space(10.0);
+            }
+            PrayerSyncStatus::Fetching => {
+                ui.horizontal(|ui| {
+                    theme::status_chip(
+                        ui,
+                        "Mengunduh jadwal sholat...",
+                        tokens.primary_container,
+                        tokens.on_primary_container,
+                    );
+                    if let Some(ref c) = active_cache {
+                        ui.label(
+                            RichText::new(format!(
+                                "Menampilkan cache {} ({})",
+                                c.source, c.fetched_at
+                            ))
+                            .size(12.0)
+                            .color(tokens.on_surface_variant),
+                        );
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            PrayerSyncStatus::Online | PrayerSyncStatus::Idle => {
+                if let Some(ref c) = active_cache {
+                    ui.horizontal_wrapped(|ui| {
+                        theme::status_chip(
+                            ui,
+                            &c.source,
+                            tokens.surface_container_high,
+                            tokens.on_surface,
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Terakhir diperbarui: {}  |  Periode: {:02}/{} ({} hari)",
+                                c.fetched_at,
+                                c.month,
+                                c.year,
+                                c.days.len()
+                            ))
+                            .size(12.0)
+                            .color(tokens.on_surface_variant),
+                        );
+                        if !self.status.is_empty() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let col = if is_error_status(&self.status) {
+                                    tokens.error
+                                } else {
+                                    tokens.on_surface_variant
+                                };
+                                ui.label(RichText::new(&self.status).size(12.0).color(col));
+                            });
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+            }
+        }
+
+        // --- Konten utama bergulir (ID ScrollArea unik) ---
+        egui::ScrollArea::vertical()
+            .id_salt("prayer_page_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let total_w = (ui.available_width() - 6.0).max(520.0);
+
+                // --- Strip Hero: Sholat Berikutnya + Hitung Mundur ---
+                theme::tonal_card_frame(tokens, 12)
+                    .inner_margin(Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.set_min_width((total_w - 32.0).max(480.0));
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Sholat Berikutnya")
+                                        .size(11.5)
+                                        .color(tokens.on_surface_variant),
+                                );
+                                if let Some(ref np) = next_prayer {
+                                    let day_tag = if np.when.date_naive() > today {
+                                        " (Besok)"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  {}{}",
+                                            np.name.label(),
+                                            np.time_str,
+                                            day_tag
+                                        ))
+                                        .strong()
+                                        .size(21.0)
+                                        .color(tokens.primary),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("Belum ada data jadwal")
+                                            .size(16.0)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                }
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(ref np) = next_prayer {
+                                    let secs = (np.when - now).num_seconds().max(0);
+                                    let cd = format_countdown(secs);
+                                    let cd_color = if secs <= 300 {
+                                        tokens.warning
+                                    } else {
+                                        tokens.on_surface
+                                    };
+                                    let adzan_on_for_next = self.prayer_config.adzan_enabled
+                                        && self.prayer_config.per_prayer.is_enabled(np.name);
+                                    let (chip_lbl, chip_bg, chip_fg) = if adzan_on_for_next {
+                                        (
+                                            "Adzan Aktif",
+                                            tokens.primary_container,
+                                            tokens.on_primary_container,
+                                        )
+                                    } else {
+                                        (
+                                            "Adzan Nonaktif",
+                                            tokens.surface_container_high,
+                                            tokens.on_surface_variant,
+                                        )
+                                    };
+                                    theme::status_chip(ui, chip_lbl, chip_bg, chip_fg);
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(format!("Dalam {cd}"))
+                                            .monospace()
+                                            .strong()
+                                            .size(20.0)
+                                            .color(cd_color),
+                                    );
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(14.0);
+
+                // --- Layout 2 kolom seimbang: Kiri = 8 Waktu Hari Ini, Kanan = Kota & Adzan ---
+                let gap = 16.0;
+                let left_w = ((total_w - gap) * 0.45).clamp(290.0, 390.0);
+                let right_w = (total_w - gap - left_w).max(310.0);
+
+                let mut config_changed = false;
+                let mut config_log: Option<String> = None;
+                let mut picked_city: Option<(String, String)> = None;
+
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+
+                    // === KOLOM KIRI: Jadwal 8 Waktu Hari Ini ===
+                    ui.vertical(|ui| {
+                        ui.set_min_width(left_w);
+                        ui.set_max_width(left_w);
+
+                        theme::card_frame(tokens)
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                let inner_w = (left_w - 28.0).max(240.0);
+                                ui.set_min_width(inner_w);
+                                ui.set_max_width(inner_w);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Jadwal Hari Ini")
+                                            .size(14.5)
+                                            .strong()
+                                            .color(tokens.on_surface),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new("8 waktu")
+                                                .size(11.5)
+                                                .color(tokens.on_surface_variant),
+                                        );
+                                    });
+                                });
+                                ui.add_space(8.0);
+
+                                // Header tabel 8 waktu
+                                let w_name = inner_w - 134.0;
+                                let w_time = 70.0;
+                                let w_toggle = 64.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    table_cell(ui, w_name, 26.0, Align::Min, false, tokens, |ui| {
+                                        ui.label(
+                                            RichText::new("Waktu")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(tokens.on_surface_variant),
+                                        );
+                                    });
+                                    table_cell(
+                                        ui,
+                                        w_time,
+                                        26.0,
+                                        Align::Center,
+                                        false,
+                                        tokens,
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("Jam")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                        },
+                                    );
+                                    table_cell(
+                                        ui,
+                                        w_toggle,
+                                        26.0,
+                                        Align::Center,
+                                        false,
+                                        tokens,
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("Adzan")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                        },
+                                    );
+                                });
+                                theme::paint_hairline(ui, tokens.outline_variant);
+
+                                if let Some(ref day) = today_times {
+                                    for (idx, (label, time_str, maybe_prayer)) in
+                                        day.all_eight().into_iter().enumerate()
+                                    {
+                                        let is_next = maybe_prayer.is_some()
+                                            && maybe_prayer == next_today_name;
+                                        let row_fill = if is_next {
+                                            tokens.primary_container
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        let fg = if is_next {
+                                            tokens.on_primary_container
+                                        } else if maybe_prayer.is_some() {
+                                            tokens.on_surface
+                                        } else {
+                                            tokens.on_surface_variant
+                                        };
+
+                                        Frame::new()
+                                            .fill(row_fill)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                                    table_cell(
+                                                        ui,
+                                                        w_name,
+                                                        34.0,
+                                                        Align::Min,
+                                                        false,
+                                                        tokens,
+                                                        |ui| {
+                                                            let mut txt = RichText::new(label)
+                                                                .size(13.5)
+                                                                .color(fg);
+                                                            if maybe_prayer.is_some() {
+                                                                txt = txt.strong();
+                                                            }
+                                                            ui.label(txt);
+                                                            if is_next {
+                                                                ui.add_space(6.0);
+                                                                theme::status_chip(
+                                                                    ui,
+                                                                    "Berikutnya",
+                                                                    tokens.primary,
+                                                                    tokens.on_primary,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                    table_cell(
+                                                        ui,
+                                                        w_time,
+                                                        34.0,
+                                                        Align::Center,
+                                                        false,
+                                                        tokens,
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(time_str)
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .size(14.0)
+                                                                    .color(fg),
+                                                            );
+                                                        },
+                                                    );
+                                                    table_cell(
+                                                        ui,
+                                                        w_toggle,
+                                                        34.0,
+                                                        Align::Center,
+                                                        false,
+                                                        tokens,
+                                                        |ui| {
+                                                            if let Some(pname) = maybe_prayer {
+                                                                let can_toggle = !locked
+                                                                    && self
+                                                                        .prayer_config
+                                                                        .adzan_enabled;
+                                                                let flag = self
+                                                                    .prayer_config
+                                                                    .per_prayer
+                                                                    .enabled_mut(pname);
+                                                                let resp = theme::material_switch(
+                                                                    ui,
+                                                                    flag,
+                                                                    can_toggle,
+                                                                    tokens,
+                                                                );
+                                                                let resp = if locked {
+                                                                    resp.on_disabled_hover_text(
+                                                                        lock_hint,
+                                                                    )
+                                                                } else if !self
+                                                                    .prayer_config
+                                                                    .adzan_enabled
+                                                                {
+                                                                    resp.on_disabled_hover_text(
+                                                                        "Aktifkan Alarm Adzan global terlebih dahulu.",
+                                                                    )
+                                                                } else {
+                                                                    resp
+                                                                };
+                                                                if resp.changed() {
+                                                                    config_changed = true;
+                                                                    let st = if *flag {
+                                                                        "diaktifkan"
+                                                                    } else {
+                                                                        "dinonaktifkan"
+                                                                    };
+                                                                    config_log = Some(format!(
+                                                                        "Adzan {} {st}.",
+                                                                        pname.label()
+                                                                    ));
+                                                                }
+                                                            } else {
+                                                                ui.label(
+                                                                    RichText::new("-")
+                                                                        .size(12.5)
+                                                                        .color(
+                                                                            tokens
+                                                                                .on_surface_variant,
+                                                                        ),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        if idx < 7 {
+                                            theme::paint_hairline(ui, tokens.row_rule);
+                                        }
+                                    }
+                                } else {
+                                    ui.add_space(18.0);
+                                    ui.label(
+                                        RichText::new(if fetching {
+                                            "Sedang memuat jadwal sholat..."
+                                        } else {
+                                            "Jadwal hari ini belum tersedia. Klik 'Perbarui Jadwal' untuk mengunduh."
+                                        })
+                                        .size(13.0)
+                                        .color(tokens.on_surface_variant),
+                                    );
+                                    ui.add_space(18.0);
+                                }
+                            });
+                    });
+
+                    ui.add_space(gap);
+
+                    // === KOLOM KANAN: Pemilih Kota + Pengaturan Adzan ===
+                    ui.vertical(|ui| {
+                        ui.set_min_width(right_w);
+                        ui.set_max_width(right_w);
+
+                        // --- Kartu 1: Kota & Lokasi ---
+                        theme::tonal_card_frame(tokens, 12)
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                let inner_w = (right_w - 28.0).max(260.0);
+                                ui.set_min_width(inner_w);
+                                ui.set_max_width(inner_w);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Kota Jadwal Sholat")
+                                            .size(14.5)
+                                            .strong()
+                                            .color(tokens.on_surface),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "ID {}",
+                                                self.prayer_config.city_id
+                                            ))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(tokens.on_surface_variant),
+                                        );
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Aktif: {}",
+                                        self.prayer_config.city_name
+                                    ))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(tokens.primary),
+                                );
+                                ui.add_space(8.0);
+
+                                let load_btn_w = if self.prayer_cities.is_empty() {
+                                    96.0
+                                } else {
+                                    0.0
+                                };
+                                let search_w = if load_btn_w > 0.0 {
+                                    (inner_w - load_btn_w - 8.0).max(120.0)
+                                } else {
+                                    inner_w
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add_enabled(
+                                        !locked,
+                                        egui::TextEdit::singleline(&mut self.prayer_city_search)
+                                            .hint_text("Cari kota (mis. Jakarta, Depok, Bandung)...")
+                                            .desired_width(search_w),
+                                    )
+                                    .on_disabled_hover_text(lock_hint);
+
+                                    if load_btn_w > 0.0
+                                        && ui
+                                            .add_enabled(
+                                                !self.prayer_cities_loading,
+                                                theme::secondary_button(
+                                                    if self.prayer_cities_loading {
+                                                        "Memuat..."
+                                                    } else {
+                                                        "Muat Kota"
+                                                    },
+                                                    tokens,
+                                                )
+                                                .min_size(Vec2::new(load_btn_w, 28.0)),
+                                            )
+                                            .clicked()
+                                    {
+                                        self.trigger_prayer_cities_fetch(ctx.clone());
+                                    }
+                                });
+
+                                ui.add_space(6.0);
+
+                                if self.prayer_cities_loading && self.prayer_cities.is_empty() {
+                                    ui.label(
+                                        RichText::new("Mengunduh daftar kota dari MyQuran...")
+                                            .size(12.0)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                } else if !self.prayer_cities_error.is_empty()
+                                    && self.prayer_cities.is_empty()
+                                {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Gagal memuat daftar kota: {}",
+                                            self.prayer_cities_error
+                                        ))
+                                        .size(12.0)
+                                        .color(tokens.error),
+                                    );
+                                } else if !self.prayer_cities.is_empty() {
+                                    let matches = prayer::filter_cities(
+                                        &self.prayer_cities,
+                                        &self.prayer_city_search,
+                                    );
+                                    let total_matches = matches.len();
+                                    let cap = if self.prayer_city_search.trim().is_empty() {
+                                        60
+                                    } else {
+                                        120
+                                    };
+                                    ui.label(
+                                        RichText::new(if total_matches > cap {
+                                            format!(
+                                                "Menampilkan {cap} dari {total_matches} kota. Ketik nama kota untuk menyaring."
+                                            )
+                                        } else {
+                                            format!("{total_matches} kota ditemukan.")
+                                        })
+                                        .size(11.5)
+                                        .color(tokens.on_surface_variant),
+                                    );
+                                    ui.add_space(4.0);
+
+                                    Frame::new()
+                                        .fill(tokens.surface_container_low)
+                                        .stroke(Stroke::new(1.0_f32, tokens.outline_variant))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::same(6))
+                                        .show(ui, |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("prayer_city_picker_scroll")
+                                                .max_height(136.0)
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    let row_w =
+                                                        (ui.available_width() - 4.0).max(160.0);
+                                                    for city in matches.into_iter().take(cap) {
+                                                        let is_sel = city.id
+                                                            == self.prayer_config.city_id;
+                                                        let fill = if is_sel {
+                                                            tokens.primary_container
+                                                        } else {
+                                                            Color32::TRANSPARENT
+                                                        };
+                                                        let fg = if is_sel {
+                                                            tokens.on_primary_container
+                                                        } else {
+                                                            tokens.on_surface
+                                                        };
+                                                        let label = if is_sel {
+                                                            format!("{}  (Aktif)", city.lokasi)
+                                                        } else {
+                                                            city.lokasi.clone()
+                                                        };
+                                                        let btn = egui::Button::new(
+                                                            RichText::new(label)
+                                                                .size(12.5)
+                                                                .color(fg),
+                                                        )
+                                                        .fill(fill)
+                                                        .stroke(Stroke::NONE)
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .min_size(Vec2::new(row_w, 26.0));
+                                                        let resp = ui.add_enabled(!locked, btn);
+                                                        let resp = if locked {
+                                                            resp.on_disabled_hover_text(lock_hint)
+                                                        } else {
+                                                            resp
+                                                        };
+                                                        if resp.clicked() && !is_sel {
+                                                            picked_city = Some((
+                                                                city.id.clone(),
+                                                                city.lokasi.clone(),
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                }
+                            });
+
+                        ui.add_space(12.0);
+
+                        // --- Kartu 2: Pengaturan Alarm Adzan ---
+                        theme::tonal_card_frame(tokens, 12)
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                let inner_w = (right_w - 28.0).max(260.0);
+                                ui.set_min_width(inner_w);
+                                ui.set_max_width(inner_w);
+
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("Alarm Adzan Otomatis")
+                                                .size(14.5)
+                                                .strong()
+                                                .color(tokens.on_surface),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "Bunyi tepat waktu (independen dari bel sekolah, tanpa peringatan 5 menit).",
+                                            )
+                                            .size(11.5)
+                                            .color(tokens.on_surface_variant),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let resp = theme::material_switch(
+                                            ui,
+                                            &mut self.prayer_config.adzan_enabled,
+                                            !locked,
+                                            tokens,
+                                        );
+                                        let resp = if locked {
+                                            resp.on_disabled_hover_text(lock_hint)
+                                        } else {
+                                            resp
+                                        };
+                                        if resp.changed() {
+                                            config_changed = true;
+                                            let st = if self.prayer_config.adzan_enabled {
+                                                "diaktifkan"
+                                            } else {
+                                                "dinonaktifkan"
+                                            };
+                                            config_log =
+                                                Some(format!("Alarm adzan global {st}."));
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(10.0);
+                                theme::paint_hairline(ui, tokens.outline_variant);
+                                ui.add_space(10.0);
+
+                                ui.label(
+                                    RichText::new("File suara adzan (MP3 / WAV)")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(tokens.on_surface),
+                                );
+                                ui.add_space(4.0);
+
+                                let has_sound = !self.prayer_config.adzan_sound.trim().is_empty();
+                                let clear_w = if has_sound { 56.0 } else { 0.0 };
+                                let pick_w = 72.0;
+                                let extra_gap = if has_sound { 12.0 } else { 6.0 };
+                                let field_w = (inner_w - pick_w - clear_w - extra_gap).max(120.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let mut display_path = if has_sound {
+                                        short_sound_label(&self.prayer_config.adzan_sound, 34)
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.add_enabled(
+                                        false,
+                                        egui::TextEdit::singleline(&mut display_path)
+                                            .hint_text("Kosong = pakai beep bawaan")
+                                            .desired_width(field_w),
+                                    )
+                                    .on_disabled_hover_text(if has_sound {
+                                        self.prayer_config.adzan_sound.as_str()
+                                    } else {
+                                        "Belum ada file adzan; akan memakai beep bawaan."
+                                    });
+
+                                    if ui
+                                        .add_enabled(
+                                            !locked,
+                                            theme::tonal_button("Pilih...", tokens)
+                                                .min_size(Vec2::new(pick_w, 28.0)),
+                                        )
+                                        .on_disabled_hover_text(lock_hint)
+                                        .clicked()
+                                    {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("Audio", &["mp3", "wav"])
+                                            .pick_file()
+                                        {
+                                            let copied = self
+                                                .copy_sound_to_app(&p.to_string_lossy());
+                                            self.prayer_config.adzan_sound = copied.clone();
+                                            config_changed = true;
+                                            config_log =
+                                                Some(format!("File suara adzan dipilih: {copied}"));
+                                        }
+                                    }
+
+                                    if has_sound
+                                        && ui
+                                            .add_enabled(
+                                                !locked,
+                                                theme::row_pill_button("Hapus", true, false, tokens)
+                                                    .min_size(Vec2::new(clear_w, 28.0)),
+                                            )
+                                            .on_disabled_hover_text(lock_hint)
+                                            .clicked()
+                                    {
+                                        self.prayer_config.adzan_sound.clear();
+                                        config_changed = true;
+                                        config_log = Some(
+                                            "File suara adzan dikosongkan (pakai beep bawaan)."
+                                                .to_string(),
+                                        );
+                                    }
+                                });
+
+                                if has_sound
+                                    && !std::path::Path::new(self.prayer_config.adzan_sound.trim())
+                                        .exists()
+                                {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "File suara adzan tidak ditemukan di disk; akan memakai beep bawaan.",
+                                        )
+                                        .size(11.5)
+                                        .color(tokens.error),
+                                    );
+                                }
+
+                                ui.add_space(10.0);
+
+                                // Volume adzan + tombol Tes Adzan & Stop Adzan
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Volume")
+                                            .size(12.5)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                    let vol_resp = ui.add_enabled(
+                                        !locked,
+                                        egui::Slider::new(
+                                            &mut self.prayer_config.adzan_volume,
+                                            0.0..=1.0,
+                                        )
+                                        .show_value(false),
+                                    );
+                                    if vol_resp.changed() {
+                                        config_changed = true;
+                                    }
+                                    let pct =
+                                        (self.prayer_config.adzan_volume * 100.0).round() as u32;
+                                    ui.label(
+                                        RichText::new(format!("{pct}%"))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(tokens.on_surface),
+                                    );
+                                });
+
+                                ui.add_space(10.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if ui
+                                        .add(
+                                            theme::tonal_button("Tes Adzan", tokens)
+                                                .min_size(Vec2::new(104.0, 30.0)),
+                                        )
+                                        .on_hover_text(
+                                            "Putar file adzan (atau beep bawaan bila kosong)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.test_adzan();
+                                    }
+                                    if ui
+                                        .add(
+                                            theme::secondary_button("Stop Adzan", tokens)
+                                                .min_size(Vec2::new(100.0, 30.0)),
+                                        )
+                                        .on_hover_text("Hentikan suara adzan yang sedang diputar")
+                                        .clicked()
+                                    {
+                                        self.stop_adzan();
+                                    }
+                                });
+                            });
+                    });
+                });
+
+                if config_changed {
+                    let _ = self.prayer_config.save();
+                }
+                if let Some(msg) = config_log {
+                    self.status = msg.clone();
+                    self.push_log(&msg);
+                }
+                if let Some((cid, cname)) = picked_city {
+                    self.select_prayer_city(cid, cname, ctx.clone());
+                }
+            });
     }
 
     /// Halaman 3: `Tanggal Khusus` dengan format tanggal Indonesia (`DD-MM-YYYY`).
@@ -2609,7 +3604,11 @@ impl BelApp {
         let Some(name) = src.file_name() else {
             return path.to_string();
         };
-        if path.contains("data/sounds") || path.contains("assets/sounds") {
+        if path.contains("data/sounds")
+            || path.contains("data\\sounds")
+            || path.contains("assets/sounds")
+            || path.contains("assets\\sounds")
+        {
             return path.to_string();
         }
         let dest_dir = std::path::Path::new("data/sounds");

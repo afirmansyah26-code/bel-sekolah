@@ -103,7 +103,6 @@ impl PrayerTimes {
     }
 
     /// Daftar 8 waktu sholat harian untuk tampilan tabel/kartu.
-    #[allow(dead_code)]
     pub fn all_eight(&self) -> [(&'static str, &str, Option<PrayerName>); 8] {
         [
             ("Imsak", &self.imsak, None),
@@ -152,7 +151,6 @@ impl PerPrayerAdzan {
         }
     }
 
-    #[allow(dead_code)]
     pub fn enabled_mut(&mut self, prayer: PrayerName) -> &mut bool {
         match prayer {
             PrayerName::Subuh => &mut self.subuh,
@@ -247,7 +245,6 @@ pub struct PrayerCache {
 
 /// Informasi waktu sholat wajib berikutnya beserta timestamp lokalnya.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct NextPrayer {
     pub name: PrayerName,
     pub time_str: String,
@@ -297,7 +294,6 @@ impl PrayerCache {
     }
 
     /// Cari waktu sholat wajib berikutnya dari `now` (hari ini atau Subuh besok bila tersedia di cache).
-    #[allow(dead_code)]
     pub fn next_prayer(&self, now: DateTime<Local>) -> Option<NextPrayer> {
         let today = now.date_naive();
         if let Some(today_times) = self.for_date(today) {
@@ -392,17 +388,14 @@ pub enum PrayerSyncStatus {
 }
 
 /// Path cache daftar kota MyQuran (`data/prayer_cities.json`).
-#[allow(dead_code)]
 pub fn cities_cache_path() -> PathBuf {
     Schedule::data_path().with_file_name("prayer_cities.json")
 }
 
-#[allow(dead_code)]
 pub fn load_cached_cities() -> Vec<PrayerCity> {
     load_cached_cities_from(&cities_cache_path())
 }
 
-#[allow(dead_code)]
 pub fn load_cached_cities_from(path: &Path) -> Vec<PrayerCity> {
     fs::read_to_string(path)
         .ok()
@@ -410,9 +403,22 @@ pub fn load_cached_cities_from(path: &Path) -> Vec<PrayerCity> {
         .unwrap_or_default()
 }
 
-#[allow(dead_code)]
 pub fn save_cached_cities(cities: &[PrayerCity]) -> Result<(), String> {
     write_json_pretty(&cities_cache_path(), cities)
+}
+
+/// Filter daftar kota berdasarkan kata kunci (nama lokasi atau ID, case-insensitive).
+pub fn filter_cities<'a>(cities: &'a [PrayerCity], query: &str) -> Vec<&'a PrayerCity> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return cities.iter().collect();
+    }
+    cities
+        .iter()
+        .filter(|c| {
+            c.lokasi.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
 }
 
 fn build_http_agent() -> Result<ureq::Agent, String> {
@@ -437,7 +443,6 @@ fn http_get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
 }
 
 /// Ambil seluruh daftar kota dari MyQuran (`/v2/sholat/kota/semua`).
-#[allow(dead_code)]
 pub fn fetch_all_cities() -> Result<Vec<PrayerCity>, String> {
     let agent = build_http_agent()?;
     let body = http_get_text(&agent, MYQURAN_CITIES_URL)?;
@@ -1198,6 +1203,28 @@ mod tests {
         cfg.adzan_enabled = true;
         cfg.city_id = "1301".to_string();
         assert!(due_adzan_prayers(dt(19, 13, 0), &cache, &cfg, &triggered, 10).is_empty());
+    }
+
+    #[test]
+    fn city_filter_matches_name_and_id_case_insensitively() {
+        let cities = vec![
+            PrayerCity {
+                id: "1301".to_string(),
+                lokasi: "KOTA JAKARTA".to_string(),
+            },
+            PrayerCity {
+                id: "1225".to_string(),
+                lokasi: "KOTA DEPOK".to_string(),
+            },
+            PrayerCity {
+                id: "1219".to_string(),
+                lokasi: "KOTA BANDUNG".to_string(),
+            },
+        ];
+        assert_eq!(filter_cities(&cities, "").len(), 3);
+        assert_eq!(filter_cities(&cities, "depok")[0].id, "1225");
+        assert_eq!(filter_cities(&cities, "1301")[0].lokasi, "KOTA JAKARTA");
+        assert!(filter_cities(&cities, "surabaya").is_empty());
     }
 
     #[test]

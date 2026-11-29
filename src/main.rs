@@ -26,7 +26,7 @@ mod win32;
 use audio::{AudioControl, AudioPlayer};
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use egui::viewport::ViewportCommand;
-use prayer::{FetchMonthOutcome, PrayerCache, PrayerConfig, PrayerSyncStatus};
+use prayer::{FetchMonthOutcome, PrayerCache, PrayerCity, PrayerConfig, PrayerSyncStatus};
 use raw_window_handle::HasWindowHandle;
 use schedule::{Alarm, PinConfig, Schedule, SpecialDateMode, SpecialDates, Template};
 use std::collections::HashSet;
@@ -40,6 +40,7 @@ use tray::{Tray, TrayAction};
 pub enum AppTab {
     #[default]
     Schedule,
+    Prayer,
     Dashboard,
     SpecialDates,
     Settings,
@@ -73,6 +74,7 @@ struct SharedState {
     pending_status: Option<String>,
     pending_logs: Vec<String>,
     pending_prayer_fetch: Option<Result<FetchMonthOutcome, String>>,
+    pending_prayer_cities: Option<Result<Vec<PrayerCity>, String>>,
     #[cfg(not(windows))]
     pending_warning_popup: Option<String>,
     #[cfg(not(windows))]
@@ -138,7 +140,12 @@ pub struct BelApp {
     pub prayer_config: PrayerConfig,
     pub prayer_cache: Option<PrayerCache>,
     pub prayer_sync_status: PrayerSyncStatus,
+    pub prayer_cities: Vec<PrayerCity>,
+    pub prayer_city_search: String,
+    pub prayer_cities_loading: bool,
+    pub prayer_cities_error: String,
     prayer_fetching: Arc<AtomicBool>,
+    prayer_cities_fetching: Arc<AtomicBool>,
     prayer_last_auto_key: Option<(String, i32, u32)>,
     // Tray, scheduler background & kontrol manual
     tray: Option<Tray>,
@@ -185,6 +192,8 @@ impl BelApp {
             PrayerSyncStatus::Idle
         };
         let prayer_fetching = Arc::new(AtomicBool::new(false));
+        let prayer_cities = prayer::load_cached_cities();
+        let prayer_cities_fetching = Arc::new(AtomicBool::new(false));
         let theme = ThemeConfig::load();
         theme::apply_fonts(&cc.egui_ctx, theme.font);
         theme.apply(&cc.egui_ctx);
@@ -252,7 +261,12 @@ impl BelApp {
             prayer_config,
             prayer_cache,
             prayer_sync_status,
+            prayer_cities,
+            prayer_city_search: String::new(),
+            prayer_cities_loading: false,
+            prayer_cities_error: String::new(),
             prayer_fetching,
+            prayer_cities_fetching,
             prayer_last_auto_key: None,
             tray: None,
             tray_quit: false,
@@ -434,6 +448,90 @@ impl BelApp {
             self.prayer_sync_status =
                 PrayerSyncStatus::Error(format!("gagal memulai thread fetch: {e}"));
         }
+    }
+
+    pub fn is_prayer_fetching(&self) -> bool {
+        self.prayer_fetching.load(Ordering::Relaxed)
+    }
+
+    /// Muat daftar seluruh kota dari MyQuran (`/kota/semua`) di thread background.
+    pub fn trigger_prayer_cities_fetch(&mut self, ctx: egui::Context) {
+        if self
+            .prayer_cities_fetching
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        self.prayer_cities_loading = true;
+        self.prayer_cities_error.clear();
+
+        let shared = Arc::clone(&self.shared);
+        let flag = Arc::clone(&self.prayer_cities_fetching);
+        let spawn_res = std::thread::Builder::new()
+            .name("prayer-cities".to_string())
+            .spawn(move || {
+                let res = prayer::fetch_all_cities();
+                if let Ok(ref cities) = res {
+                    let _ = prayer::save_cached_cities(cities);
+                }
+                if let Ok(mut s) = shared.lock() {
+                    s.pending_prayer_cities = Some(res);
+                }
+                flag.store(false, Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawn_res {
+            self.prayer_cities_fetching.store(false, Ordering::SeqCst);
+            self.prayer_cities_loading = false;
+            self.prayer_cities_error = format!("gagal memuat daftar kota: {e}");
+        }
+    }
+
+    /// Ganti kota jadwal sholat, simpan ke `data/prayer_config.json`, bersihkan cache kota lama,
+    /// dan langsung fetch jadwal kota baru di thread background.
+    pub fn select_prayer_city(&mut self, city_id: String, city_name: String, ctx: egui::Context) {
+        if self.prayer_config.city_id == city_id && self.prayer_cache.is_some() {
+            return;
+        }
+        self.prayer_config.city_id = city_id.clone();
+        self.prayer_config.city_name = city_name.clone();
+        let _ = self.prayer_config.save();
+        self.prayer_cache = None;
+        self.prayer_last_auto_key = None;
+        if let Ok(mut s) = self.shared.lock() {
+            s.prayer_config = self.prayer_config.clone();
+            s.prayer_cache = None;
+        }
+        self.status = format!("Kota diubah ke {city_name}. Memuat jadwal...");
+        self.push_log(&format!(
+            "Kota jadwal sholat diubah ke {city_name} (ID {city_id})."
+        ));
+        self.trigger_prayer_fetch(ctx);
+    }
+
+    /// Putar tes suara adzan (fallback beep + log jika file kosong/hilang).
+    pub fn test_adzan(&mut self) {
+        let sound = self.prayer_config.adzan_sound.clone();
+        let vol = self.prayer_config.adzan_volume;
+        match self.audio.play_file(&sound, vol) {
+            Ok(()) => {
+                self.status = "Tes Adzan diputar.".to_string();
+                self.push_log(&format!("Tes Adzan: {sound}"));
+            }
+            Err(e) => {
+                self.audio.play_beep(vol);
+                self.status = "Tes Adzan memakai beep bawaan (file suara belum ada).".to_string();
+                self.push_log(&format!("Tes Adzan (beep bawaan): {e}"));
+            }
+        }
+    }
+
+    /// Hentikan suara adzan yang sedang diputar.
+    pub fn stop_adzan(&mut self) {
+        self.audio.stop();
+        self.status = "Adzan dihentikan.".to_string();
+        self.push_log("Adzan dihentikan manual.");
     }
 
     /// Evaluasi ulang peringatan sistem (file suara hilang / jadwal bentrok) dan catat yang baru ke log.
@@ -751,6 +849,7 @@ impl eframe::App for BelApp {
 
         // Sinkronkan state, popup peringatan, hasil fetch sholat & log dari thread background.
         let mut prayer_fetch_done: Option<Result<FetchMonthOutcome, String>> = None;
+        let mut prayer_cities_done: Option<Result<Vec<PrayerCity>, String>> = None;
         if let Ok(mut s) = self.shared.lock() {
             for line in s.pending_logs.drain(..) {
                 self.log_lines.push(line);
@@ -762,6 +861,7 @@ impl eframe::App for BelApp {
                 self.status = st;
             }
             prayer_fetch_done = s.pending_prayer_fetch.take();
+            prayer_cities_done = s.pending_prayer_cities.take();
             #[cfg(not(windows))]
             {
                 if let Some(text) = s.pending_warning_popup.take() {
@@ -784,6 +884,22 @@ impl eframe::App for BelApp {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+        }
+
+        if let Some(cities_res) = prayer_cities_done {
+            self.prayer_cities_loading = false;
+            match cities_res {
+                Ok(cities) => {
+                    let count = cities.len();
+                    self.prayer_cities = cities;
+                    self.prayer_cities_error.clear();
+                    self.push_log(&format!("Daftar kota sholat dimuat ({count} kota)."));
+                }
+                Err(err) => {
+                    self.prayer_cities_error = err.clone();
+                    self.push_log(&format!("PERINGATAN: gagal memuat daftar kota sholat: {err}"));
+                }
             }
         }
 
