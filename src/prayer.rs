@@ -700,11 +700,46 @@ pub fn parse_myquran_random_ayat_json(
     Ok(CachedDailyVerse {
         date: today.format("%Y-%m-%d").to_string(),
         reference,
-        latin: ayat.latin.trim().to_string(),
+        latin: sanitize_latin_for_ui(ayat.latin.trim()),
         text,
         source: SOURCE_MYQURAN.to_string(),
         fetched_at: fetched_at.to_string(),
     })
+}
+
+/// Bersihkan diakritik transliterasi Arab-Latin (seperti `ḥ`, `ṭ`, `ṣ`, `ḍ`, `ẓ`, `ā`, `ī`, `ū`)
+/// yang tidak tersedia di font sistem Windows sehingga tidak pernah muncul kotak kosong (`□`).
+pub fn sanitize_latin_for_ui(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            // Abaikan combining diacritical marks (mis. dot-below / macron gabungan)
+            '\u{0300}'..='\u{036F}' => {}
+            'ā' | 'á' | 'à' | 'â' | 'ä' => out.push('a'),
+            'Ā' | 'Á' | 'À' | 'Â' | 'Ä' => out.push('A'),
+            'ī' | 'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'Ī' | 'Í' | 'Ì' | 'Î' | 'Ï' => out.push('I'),
+            'ū' | 'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
+            'Ū' | 'Ú' | 'Ù' | 'Û' | 'Ü' => out.push('U'),
+            'ḥ' | 'ĥ' => out.push('h'),
+            'Ḥ' | 'Ĥ' => out.push('H'),
+            'ḫ' => out.push_str("kh"),
+            'Ḫ' => out.push_str("Kh"),
+            'ṭ' => out.push('t'),
+            'Ṭ' => out.push('T'),
+            'ṣ' | 'ṡ' | 'ś' | 'š' => out.push('s'),
+            'Ṣ' | 'Ṡ' | 'Ś' | 'Š' => out.push('S'),
+            'ḍ' => out.push('d'),
+            'Ḍ' => out.push('D'),
+            'ẓ' | 'ż' | 'ẕ' => out.push('z'),
+            'Ẓ' | 'Ż' | 'Ẕ' => out.push('Z'),
+            'ḳ' => out.push('q'),
+            'Ḳ' => out.push('Q'),
+            '‘' | '’' | 'ʼ' | 'ʻ' | 'ʾ' | 'ʿ' => out.push('\''),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Ambil Ayat Hari Ini offline (fallback saat tidak ada internet & belum ada cache online).
@@ -1592,6 +1627,12 @@ mod tests {
         parsed.save_to(&path).unwrap();
         assert_eq!(CachedDailyVerse::load_from(&path).unwrap(), parsed);
         let _ = fs::remove_dir_all(&dir);
+
+        // Pastikan diakritik transliterasi Arab-Latin dibersihkan agar tidak muncul kotak kosong
+        assert_eq!(
+            sanitize_latin_for_ui("Wa iż qālullāhumma huwal-ḥaqqa fa amṭir ḥijāratam"),
+            "Wa iz qalullahumma huwal-haqqa fa amtir hijaratam"
+        );
     }
 
     #[test]

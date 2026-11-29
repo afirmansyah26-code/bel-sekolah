@@ -1227,7 +1227,8 @@ impl BelApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let avail_w = (ui.available_width() - 4.0).max(520.0);
-                let content_w = avail_w.min(1140.0);
+                let wide = avail_w >= 1150.0;
+                let content_w = avail_w.min(1640.0);
                 let side_pad = ((avail_w - content_w) / 2.0).max(0.0);
 
                 ui.horizontal(|ui| {
@@ -1241,11 +1242,27 @@ impl BelApp {
                         ui.set_max_width(content_w);
 
                         // === BLOK JAM BESAR ===
+                        let clock_size = match (self.dashboard_focus_mode, wide) {
+                            (true, true) => 94.0,
+                            (false, true) => 82.0,
+                            (true, false) => 74.0,
+                            (false, false) => 62.0,
+                        };
+                        let date_size = if wide || self.dashboard_focus_mode {
+                            20.0
+                        } else {
+                            16.5
+                        };
+
                         ui.vertical_centered(|ui| {
-                            ui.add_space(if self.dashboard_focus_mode { 10.0 } else { 4.0 });
+                            ui.add_space(if wide || self.dashboard_focus_mode {
+                                12.0
+                            } else {
+                                4.0
+                            });
                             ui.label(
                                 RichText::new(format_tanggal_id(&now))
-                                    .size(if self.dashboard_focus_mode { 19.0 } else { 16.5 })
+                                    .size(date_size)
                                     .color(tokens.on_surface_variant),
                             );
                             ui.add_space(2.0);
@@ -1253,12 +1270,12 @@ impl BelApp {
                                 RichText::new(now.format("%H:%M:%S").to_string())
                                     .monospace()
                                     .strong()
-                                    .size(if self.dashboard_focus_mode { 76.0 } else { 62.0 })
+                                    .size(clock_size)
                                     .color(tokens.on_surface),
                             );
 
                             if paused {
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space((content_w - 260.0).max(0.0) / 2.0);
                                     theme::status_chip(
@@ -1275,7 +1292,7 @@ impl BelApp {
                                     }
                                 });
                             } else if let Some(ref summary) = today_special {
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 theme::status_chip(
                                     ui,
                                     &format!("Tanggal Khusus Hari Ini: {summary}"),
@@ -1285,13 +1302,15 @@ impl BelApp {
                             }
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(if wide { 20.0 } else { 14.0 });
 
                         // === BARIS 1: 2 KOLOM SEJAJAR (Bel Berikutnya | Jadwal Berikutnya) ===
-                        let gap = 14.0;
+                        let gap = if wide { 18.0 } else { 14.0 };
+                        let card_pad_x: i8 = if wide { 20 } else { 16 };
+                        let card_pad_y: i8 = if wide { 16 } else { 14 };
                         let half_w = (content_w - gap) / 2.0;
-                        let row1_inner_w = (half_w - 32.0).max(200.0);
-                        let row1_min_h = 128.0;
+                        let row1_inner_w = (half_w - (card_pad_x as f32) * 2.0).max(200.0);
+                        let row1_min_h = if wide { 168.0 } else { 148.0 };
 
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1300,8 +1319,8 @@ impl BelApp {
                             ui.vertical(|ui| {
                                 ui.set_min_width(half_w);
                                 ui.set_max_width(half_w);
-                                theme::tonal_card_frame(tokens, 12)
-                                    .inner_margin(Margin::symmetric(16, 14))
+                                theme::tonal_card_frame(tokens, 14)
+                                    .inner_margin(Margin::symmetric(card_pad_x, card_pad_y))
                                     .show(ui, |ui| {
                                         ui.set_min_width(row1_inner_w);
                                         ui.set_max_width(row1_inner_w);
@@ -1310,7 +1329,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Bel Berikutnya")
-                                                    .size(12.5)
+                                                    .size(if wide { 14.0 } else { 12.5 })
                                                     .strong()
                                                     .color(tokens.on_surface_variant),
                                             );
@@ -1343,23 +1362,23 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(8.0);
+                                        ui.add_space(if wide { 14.0 } else { 10.0 });
 
                                         if paused {
                                             ui.label(
                                                 RichText::new(
                                                     "Bel otomatis dijeda sampai besok pagi.",
                                                 )
-                                                .size(16.0)
+                                                .size(if wide { 18.0 } else { 16.0 })
                                                 .strong()
                                                 .color(tokens.on_surface),
                                             );
-                                            ui.add_space(4.0);
+                                            ui.add_space(6.0);
                                             ui.label(
                                                 RichText::new(
                                                     "Bel manual, Bel Darurat, dan adzan tetap aktif.",
                                                 )
-                                                .size(12.0)
+                                                .size(if wide { 13.5 } else { 12.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else if let Some((when, name, time)) = next.first() {
@@ -1374,25 +1393,25 @@ impl BelApp {
                                             ui.label(
                                                 RichText::new(format!("{name}  |  {time}"))
                                                     .strong()
-                                                    .size(21.0)
+                                                    .size(if wide { 26.0 } else { 21.0 })
                                                     .color(tokens.on_surface),
                                             );
-                                            ui.add_space(4.0);
+                                            ui.add_space(if wide { 8.0 } else { 5.0 });
                                             ui.label(
                                                 RichText::new(format!("Dalam {countdown}"))
                                                     .monospace()
                                                     .strong()
-                                                    .size(22.0)
+                                                    .size(if wide { 28.0 } else { 22.0 })
                                                     .color(cd_color),
                                             );
-                                            ui.add_space(4.0);
+                                            ui.add_space(if wide { 8.0 } else { 5.0 });
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{} {}",
                                                     format_tanggal_id(when),
                                                     when.format("%H:%M")
                                                 ))
-                                                .size(12.0)
+                                                .size(if wide { 13.5 } else { 12.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else {
@@ -1412,8 +1431,8 @@ impl BelApp {
                                 ui.set_min_width(half_w);
                                 ui.set_max_width(half_w);
                                 theme::card_frame(tokens)
-                                    .corner_radius(CornerRadius::same(12))
-                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::symmetric(card_pad_x, card_pad_y))
                                     .show(ui, |ui| {
                                         ui.set_min_width(row1_inner_w);
                                         ui.set_max_width(row1_inner_w);
@@ -1422,7 +1441,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Jadwal Berikutnya")
-                                                    .size(12.5)
+                                                    .size(if wide { 14.0 } else { 12.5 })
                                                     .strong()
                                                     .color(tokens.on_surface_variant),
                                             );
@@ -1442,14 +1461,14 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(8.0);
+                                        ui.add_space(if wide { 12.0 } else { 8.0 });
 
                                         if paused {
                                             ui.label(
                                                 RichText::new(
                                                     "Antrean bel dijeda untuk hari ini.",
                                                 )
-                                                .size(13.0)
+                                                .size(if wide { 14.0 } else { 13.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else if next.len() <= 1 {
@@ -1457,13 +1476,14 @@ impl BelApp {
                                                 RichText::new(
                                                     "Tidak ada jadwal bel lanjutan lainnya.",
                                                 )
-                                                .size(13.0)
+                                                .size(if wide { 14.0 } else { 13.0 })
                                                 .color(tokens.on_surface_variant),
                                             );
                                         } else {
                                             let upcoming: Vec<_> =
                                                 next.iter().skip(1).take(3).collect();
                                             let total_u = upcoming.len();
+                                            let name_cap = if wide { 42 } else { 26 };
                                             for (idx, (when, name, time)) in
                                                 upcoming.into_iter().enumerate()
                                             {
@@ -1471,25 +1491,34 @@ impl BelApp {
                                                     Frame::new()
                                                         .fill(tokens.primary_container)
                                                         .corner_radius(CornerRadius::same(6))
-                                                        .inner_margin(Margin::symmetric(8, 3))
+                                                        .inner_margin(Margin::symmetric(
+                                                            if wide { 10 } else { 8 },
+                                                            if wide { 4 } else { 3 },
+                                                        ))
                                                         .show(ui, |ui| {
                                                             ui.label(
                                                                 RichText::new(time.as_str())
                                                                     .monospace()
                                                                     .strong()
-                                                                    .size(12.5)
+                                                                    .size(if wide {
+                                                                        13.5
+                                                                    } else {
+                                                                        12.5
+                                                                    })
                                                                     .color(
                                                                         tokens
                                                                             .on_primary_container,
                                                                     ),
                                                             );
                                                         });
-                                                    ui.add_space(4.0);
+                                                    ui.add_space(6.0);
                                                     ui.label(
-                                                        RichText::new(truncate_chars(name, 26))
-                                                            .strong()
-                                                            .size(13.5)
-                                                            .color(tokens.on_surface),
+                                                        RichText::new(truncate_chars(
+                                                            name, name_cap,
+                                                        ))
+                                                        .strong()
+                                                        .size(if wide { 15.0 } else { 13.5 })
+                                                        .color(tokens.on_surface),
                                                     );
                                                     ui.with_layout(
                                                         Layout::right_to_left(Align::Center),
@@ -1499,16 +1528,20 @@ impl BelApp {
                                                                     when.format("%d/%m/%Y")
                                                                         .to_string(),
                                                                 )
-                                                                .size(11.5)
+                                                                .size(if wide {
+                                                                    12.5
+                                                                } else {
+                                                                    11.5
+                                                                })
                                                                 .color(tokens.on_surface_variant),
                                                             );
                                                         },
                                                     );
                                                 });
                                                 if idx + 1 < total_u {
-                                                    ui.add_space(5.0);
+                                                    ui.add_space(if wide { 7.0 } else { 5.0 });
                                                     theme::paint_hairline(ui, tokens.row_rule);
-                                                    ui.add_space(5.0);
+                                                    ui.add_space(if wide { 7.0 } else { 5.0 });
                                                 }
                                             }
                                         }
@@ -1516,13 +1549,14 @@ impl BelApp {
                             });
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(if wide { 18.0 } else { 14.0 });
 
                         // === BARIS 2: KIRI = Jadwal Sholat, KANAN = Ayat Hari Ini & Informasi ===
-                        let left_w = ((content_w - gap) * 0.46).clamp(280.0, 480.0);
+                        let left_w = ((content_w - gap) * 0.45).clamp(290.0, 680.0);
                         let right_w = (content_w - gap - left_w).max(260.0);
-                        let left_inner_w = (left_w - 32.0).max(230.0);
-                        let right_inner_w = (right_w - 32.0).max(220.0);
+                        let left_inner_w = (left_w - (card_pad_x as f32) * 2.0).max(230.0);
+                        let right_inner_w = (right_w - (card_pad_x as f32) * 2.0).max(220.0);
+                        let prayer_row_h = if wide { 44.0 } else { 36.0 };
 
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1534,16 +1568,16 @@ impl BelApp {
 
                                 theme::card_frame(tokens)
                                     .corner_radius(CornerRadius::same(14))
-                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .inner_margin(Margin::symmetric(card_pad_x, card_pad_y))
                                     .show(ui, |ui| {
                                         ui.set_min_width(left_inner_w);
                                         ui.set_max_width(left_inner_w);
-                                        ui.set_min_height(264.0);
+                                        ui.set_min_height(if wide { 318.0 } else { 268.0 });
 
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Jadwal Sholat")
-                                                    .size(14.5)
+                                                    .size(if wide { 16.0 } else { 14.5 })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -1560,13 +1594,13 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(10.0);
+                                        ui.add_space(if wide { 12.0 } else { 10.0 });
 
                                         if let Some(ref tp) = today_prayer {
-                                            let w_col_name = (left_inner_w * 0.36).max(82.0);
-                                            let w_col_time = (left_inner_w * 0.24).max(60.0);
+                                            let w_col_name = (left_inner_w * 0.36).max(86.0);
+                                            let w_col_time = (left_inner_w * 0.24).max(66.0);
                                             let w_col_status =
-                                                (left_inner_w - w_col_name - w_col_time).max(76.0);
+                                                (left_inner_w - w_col_name - w_col_time).max(84.0);
 
                                             // Header kolom bergaya papan jadwal sholat rapi
                                             ui.horizontal(|ui| {
@@ -1574,14 +1608,18 @@ impl BelApp {
                                                 table_cell(
                                                     ui,
                                                     w_col_name,
-                                                    20.0,
+                                                    22.0,
                                                     Align::Min,
                                                     false,
                                                     tokens,
                                                     |ui| {
                                                         ui.label(
                                                             RichText::new("SHOLAT")
-                                                                .size(10.5)
+                                                                .size(if wide {
+                                                                    11.5
+                                                                } else {
+                                                                    10.5
+                                                                })
                                                                 .strong()
                                                                 .color(tokens.on_surface_variant),
                                                         );
@@ -1590,14 +1628,18 @@ impl BelApp {
                                                 table_cell(
                                                     ui,
                                                     w_col_time,
-                                                    20.0,
+                                                    22.0,
                                                     Align::Center,
                                                     false,
                                                     tokens,
                                                     |ui| {
                                                         ui.label(
                                                             RichText::new("ADZAN")
-                                                                .size(10.5)
+                                                                .size(if wide {
+                                                                    11.5
+                                                                } else {
+                                                                    10.5
+                                                                })
                                                                 .strong()
                                                                 .color(tokens.on_surface_variant),
                                                         );
@@ -1606,14 +1648,18 @@ impl BelApp {
                                                 table_cell(
                                                     ui,
                                                     w_col_status,
-                                                    20.0,
+                                                    22.0,
                                                     Align::Max,
                                                     false,
                                                     tokens,
                                                     |ui| {
                                                         ui.label(
                                                             RichText::new("STATUS")
-                                                                .size(10.5)
+                                                                .size(if wide {
+                                                                    11.5
+                                                                } else {
+                                                                    10.5
+                                                                })
                                                                 .strong()
                                                                 .color(tokens.on_surface_variant),
                                                         );
@@ -1703,7 +1749,7 @@ impl BelApp {
                                                             table_cell(
                                                                 ui,
                                                                 w_col_name,
-                                                                36.0,
+                                                                prayer_row_h,
                                                                 Align::Min,
                                                                 false,
                                                                 tokens,
@@ -1714,7 +1760,11 @@ impl BelApp {
                                                                                 .label()
                                                                                 .to_uppercase(),
                                                                         )
-                                                                        .size(13.0)
+                                                                        .size(if wide {
+                                                                            14.5
+                                                                        } else {
+                                                                            13.0
+                                                                        })
                                                                         .strong()
                                                                         .color(name_fg),
                                                                     );
@@ -1723,20 +1773,23 @@ impl BelApp {
                                                             table_cell(
                                                                 ui,
                                                                 w_col_time,
-                                                                36.0,
+                                                                prayer_row_h,
                                                                 Align::Center,
                                                                 false,
                                                                 tokens,
                                                                 |ui| {
+                                                                    let t_sz = match (wide, is_next)
+                                                                    {
+                                                                        (true, true) => 18.0,
+                                                                        (true, false) => 16.0,
+                                                                        (false, true) => 16.0,
+                                                                        (false, false) => 14.5,
+                                                                    };
                                                                     ui.label(
                                                                         RichText::new(time_str)
                                                                             .monospace()
                                                                             .strong()
-                                                                            .size(if is_next {
-                                                                                16.0
-                                                                            } else {
-                                                                                14.5
-                                                                            })
+                                                                            .size(t_sz)
                                                                             .color(time_fg),
                                                                     );
                                                                 },
@@ -1744,14 +1797,16 @@ impl BelApp {
                                                             table_cell(
                                                                 ui,
                                                                 w_col_status,
-                                                                36.0,
+                                                                prayer_row_h,
                                                                 Align::Max,
                                                                 false,
                                                                 tokens,
                                                                 |ui| {
                                                                     let mut rt =
                                                                         RichText::new(&status_text)
-                                                                            .size(if is_next {
+                                                                            .size(if wide {
+                                                                                13.0
+                                                                            } else if is_next {
                                                                                 12.0
                                                                             } else {
                                                                                 11.5
@@ -1771,16 +1826,16 @@ impl BelApp {
                                                 }
                                             }
 
-                                            ui.add_space(8.0);
+                                            ui.add_space(10.0);
                                             theme::paint_hairline(ui, tokens.outline_variant);
-                                            ui.add_space(6.0);
+                                            ui.add_space(8.0);
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "Imsak {}  •  Terbit {}  •  Dhuha {}",
                                                         tp.imsak, tp.terbit, tp.dhuha
                                                     ))
-                                                    .size(11.5)
+                                                    .size(if wide { 12.5 } else { 11.5 })
                                                     .color(tokens.on_surface_variant),
                                                 );
                                             });
@@ -1830,8 +1885,8 @@ impl BelApp {
                                     .unwrap_or(fallback_verse.text);
                                 let verse_latin = online_verse
                                     .as_ref()
-                                    .map(|v| v.latin.as_str())
-                                    .unwrap_or("");
+                                    .map(|v| prayer::sanitize_latin_for_ui(&v.latin))
+                                    .unwrap_or_default();
                                 let verse_footer = if let Some(ref ov) = online_verse {
                                     if self.daily_verse_offline || !ov.is_for_date(today) {
                                         format!(
@@ -1839,7 +1894,10 @@ impl BelApp {
                                             ov.source, ov.date
                                         )
                                     } else {
-                                        format!("Sumber: {}", ov.source)
+                                        format!(
+                                            "Sumber: {}  •  Diacak otomatis tiap hari",
+                                            ov.source
+                                        )
                                     }
                                 } else if self.daily_verse_fetching {
                                     "Memuat ayat dari MyQuran API v2...".to_string()
@@ -1851,7 +1909,7 @@ impl BelApp {
                                 };
 
                                 theme::tonal_card_frame(tokens, 14)
-                                    .inner_margin(Margin::symmetric(16, 14))
+                                    .inner_margin(Margin::symmetric(card_pad_x, card_pad_y))
                                     .show(ui, |ui| {
                                         ui.set_min_width(right_inner_w);
                                         ui.set_max_width(right_inner_w);
@@ -1859,7 +1917,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Ayat Hari Ini")
-                                                    .size(14.5)
+                                                    .size(if wide { 16.0 } else { 14.5 })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -1916,31 +1974,31 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(10.0);
+                                        ui.add_space(if wide { 12.0 } else { 10.0 });
 
                                         // Blok kutipan dengan garis aksen vertikal kiri 3 px
                                         let quote_resp = ui.horizontal_top(|ui| {
-                                            ui.add_space(12.0);
+                                            ui.add_space(14.0);
                                             ui.vertical(|ui| {
-                                                ui.set_max_width((right_inner_w - 16.0).max(160.0));
+                                                ui.set_max_width((right_inner_w - 18.0).max(160.0));
                                                 if !verse_latin.is_empty() {
                                                     ui.label(
-                                                        RichText::new(verse_latin)
+                                                        RichText::new(&verse_latin)
                                                             .italics()
-                                                            .size(12.0)
+                                                            .size(if wide { 13.0 } else { 12.0 })
                                                             .color(tokens.on_surface_variant),
                                                     );
-                                                    ui.add_space(4.0);
+                                                    ui.add_space(5.0);
                                                 }
                                                 ui.label(
-                                                    RichText::new(format!("\"{verse_text}\""))
-                                                        .size(13.5)
+                                                    RichText::new(verse_text)
+                                                        .size(if wide { 15.0 } else { 13.5 })
                                                         .color(tokens.on_surface),
                                                 );
-                                                ui.add_space(6.0);
+                                                ui.add_space(8.0);
                                                 ui.label(
                                                     RichText::new(&verse_footer)
-                                                        .size(11.5)
+                                                        .size(if wide { 12.0 } else { 11.5 })
                                                         .color(tokens.on_surface_variant),
                                                 );
                                             });
@@ -1959,7 +2017,7 @@ impl BelApp {
                                         );
                                     });
 
-                                ui.add_space(12.0);
+                                ui.add_space(if wide { 14.0 } else { 12.0 });
 
                                 // Kartu 2B: Informasi Lainnya (Ringkasan Sistem & Aktivitas)
                                 let has_alert =
@@ -1974,7 +2032,7 @@ impl BelApp {
 
                                 theme::card_frame(tokens)
                                     .corner_radius(CornerRadius::same(14))
-                                    .inner_margin(Margin::symmetric(16, 12))
+                                    .inner_margin(Margin::symmetric(card_pad_x, card_pad_y))
                                     .show(ui, |ui| {
                                         ui.set_min_width(right_inner_w);
                                         ui.set_max_width(right_inner_w);
@@ -1982,7 +2040,7 @@ impl BelApp {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Informasi Hari Ini")
-                                                    .size(14.0)
+                                                    .size(if wide { 15.5 } else { 14.0 })
                                                     .strong()
                                                     .color(tokens.on_surface),
                                             );
@@ -2008,7 +2066,10 @@ impl BelApp {
                                             );
                                         });
 
-                                        ui.add_space(8.0);
+                                        ui.add_space(10.0);
+
+                                        let info_val_size = if wide { 13.0 } else { 12.0 };
+                                        let log_cap = if wide { 92 } else { 52 };
 
                                         // Baris info 1: Bel Sekolah
                                         let bell_info = if paused {
@@ -2023,6 +2084,7 @@ impl BelApp {
                                             "Bel Sekolah",
                                             &bell_info,
                                             tokens.on_surface,
+                                            info_val_size,
                                             tokens,
                                         );
                                         theme::paint_hairline(ui, tokens.row_rule);
@@ -2051,6 +2113,7 @@ impl BelApp {
                                             "Alarm Adzan",
                                             &adzan_info,
                                             tokens.on_surface,
+                                            info_val_size,
                                             tokens,
                                         );
                                         theme::paint_hairline(ui, tokens.row_rule);
@@ -2062,6 +2125,7 @@ impl BelApp {
                                                 "Audio",
                                                 "Output speaker tidak terdeteksi!",
                                                 tokens.error,
+                                                info_val_size,
                                                 tokens,
                                             );
                                         } else if let Some(first_warn) =
@@ -2077,9 +2141,10 @@ impl BelApp {
                                                 "Peringatan",
                                                 &format!(
                                                     "{}{extra}",
-                                                    truncate_chars(first_warn, 46)
+                                                    truncate_chars(first_warn, log_cap)
                                                 ),
                                                 tokens.error,
+                                                info_val_size,
                                                 tokens,
                                             );
                                         } else {
@@ -2088,6 +2153,7 @@ impl BelApp {
                                                 "Audio & Sistem",
                                                 "Speaker siap, tidak ada bentrok jadwal",
                                                 tokens.on_surface,
+                                                info_val_size,
                                                 tokens,
                                             );
                                         }
@@ -2098,8 +2164,9 @@ impl BelApp {
                                             dashboard_info_row(
                                                 ui,
                                                 "Terakhir",
-                                                &truncate_chars(last_log, 52),
+                                                &truncate_chars(last_log, log_cap),
                                                 tokens.on_surface_variant,
+                                                info_val_size,
                                                 tokens,
                                             );
                                         }
@@ -4979,30 +5046,35 @@ fn draw_modal_scrim(ctx: &egui::Context, tokens: &PaletteTokens) {
         });
 }
 
-/// Baris ringkas kunci-nilai untuk kartu `Informasi Hari Ini` di Dashboard.
+/// Baris ringkas kunci-nilai dengan lebar kolom label terkunci presisi agar tidak menempel ke nilai.
 fn dashboard_info_row(
     ui: &mut egui::Ui,
     label: &str,
     value: &str,
     value_color: Color32,
+    value_size: f32,
     tokens: &PaletteTokens,
 ) {
-    ui.add_space(4.0);
+    ui.add_space(5.0);
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(92.0, 18.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(
-                    RichText::new(label)
-                        .size(11.5)
-                        .color(tokens.on_surface_variant),
-                );
-            },
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let label_w = 108.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
         );
-        ui.label(RichText::new(value).size(12.0).color(value_color));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.label(
+            RichText::new(label)
+                .size((value_size - 0.5).max(11.5))
+                .color(tokens.on_surface_variant),
+        );
+        ui.add_space(10.0);
+        ui.label(RichText::new(value).size(value_size).color(value_color));
     });
-    ui.add_space(4.0);
+    ui.add_space(5.0);
 }
 
 /// Sel tabel dengan lebar & tinggi eksak terkunci ke pixel + garis pemisah kolom vertikal.
