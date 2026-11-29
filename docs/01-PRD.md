@@ -173,3 +173,28 @@ Di aplikasi baru, duplikat "- Copy" digabung: 1 entri per nama dengan pola hari 
 - **Fase 1 — MVP (1–2 minggu):** tabel + CRUD + scheduler + suara custom + peringatan 5 menit + tray dasar + autostart + log.
 - **Fase 2:** template jadwal, tanggal khusus, peringatan per alarm, backup/restore, cek speaker.
 - **Fase 3:** installer MSI, dashboard jam besar, kunci PIN, uji di PC low-end.
+
+---
+
+## 11. Modul Tambahan — Jadwal Sholat & Alarm Adzan
+
+Modul terpisah yang menumpang pada thread scheduler (500 ms) dan pemutar audio (`rodio`) yang sudah ada, **tanpa mengubah persyaratan maupun perilaku bel sekolah pada §1–§10**.
+
+### 11.1 Tujuan & Prinsip Desain
+- Menyediakan jadwal sholat harian otomatis berdasarkan kota yang dipilih sekolah, dilengkapi alarm adzan tepat waktu.
+- **Independen dari bel sekolah:** data disimpan terpisah (`data/prayer_config.json` dan `data/prayer_times.json`), bukan di dalam `data/schedule.json`. Jika waktu adzan dan bel sekolah berdekatan/bertabrakan, keduanya tetap berbunyi di jadwalnya masing-masing dan tidak saling membatalkan.
+- **Ringan & offline-resilient:** memakai HTTP client sinkron ringan (`ureq` + `native-tls` Windows, tanpa `tokio`/`reqwest`/WebView) di thread background sehingga tidak pernah memblokir UI maupun mematikan bel sekolah saat internet putus.
+
+### 11.2 Sumber Data & Cache
+- **Sumber utama:** MyQuran API v2 (`https://api.myquran.com/v2/sholat/kota/semua` dan `/jadwal/{id_kota}/{tahun}/{bulan}`, gratis tanpa API key).
+- **Sumber cadangan:** API internal Kemenag SIHAT (`https://bimasislam.kemenag.go.id/api/sihat/provinsi` → `kabko` → `jadwal`), hanya dipanggil jika MyQuran gagal, dengan resolusi dinamis berdasarkan nama kota (tanpa hardcode token ID).
+- **Kota default:** `KOTA JAKARTA` (ID `1301`) sebagai nilai awal config; pengguna dapat menggantinya kapan saja ke kota mana pun di Indonesia lewat pemilih kota.
+- **Cache bulanan:** jadwal sebulan penuh disimpan di `data/prayer_times.json` beserta identitas kota, sumber data, dan waktu fetch. Fetch ulang dijalankan saat cache bulan berjalan belum ada, bulan berganti, kota diganti, atau tombol **Perbarui Jadwal** ditekan. Saat offline, aplikasi memakai cache kota aktif dan menampilkan status offline dengan waktu fetch terakhir.
+
+### 11.3 Requirements Fungsional Modul Sholat & Adzan
+- **FR-38** Tab baru **Jadwal Sholat** (`AppTab::Prayer`) menampilkan 8 waktu hari ini (Imsak, Subuh, Terbit, Dhuha, Dzuhur, Ashar, Maghrib, Isya), sholat berikutnya + hitung mundur, status sumber/offline/waktu fetch, dan tombol **Perbarui Jadwal**.
+- **FR-39** Ringkasan sholat berikutnya dan 5 waktu sholat wajib hari ini ditampilkan secara ringkas di layar **Jam Besar** (Dashboard).
+- **FR-40** Pemilih kota di tab **Jadwal Sholat** (dari daftar `/kota/semua`, dengan kotak pencarian nama/ID kota), tersimpan di `data/prayer_config.json`; mengganti kota langsung memperbarui jadwal dan tidak menampilkan cache kota lama.
+- **FR-41** Alarm adzan pada 5 waktu wajib (Subuh, Dzuhur, Ashar, Maghrib, Isya) dengan toggle global dan toggle per waktu sholat, memakai `scheduler::is_due(..., 10)` dan kunci anti-bunyi-ganda per tanggal + nama sholat. Tidak ada peringatan 5 menit untuk adzan.
+- **FR-42** Pemilihan file suara adzan (MP3/WAV) disalin ke `data/sounds/`, volume adzan terpisah, tombol **Tes Adzan** dan **Stop Adzan**, serta fallback ke beep bawaan + catatan log bila file suara kosong/hilang.
+- **FR-43** Setiap aktivitas fetch (sumber, kota, jumlah hari, fallback/gagal) dan setiap adzan yang berbunyi dicatat ke log aplikasi (`data/bel.log` dan panel Riwayat).

@@ -32,7 +32,27 @@ Kompilasi pertama kali akan mengunduh dependency crate dari crates.io (butuh kon
   - Klik **Tes Peringatan** di panel kiri (*Kontrol Bel*) atau di dalam modal *Tambah / Edit Alarm* untuk melihat popup peringatan desktop (tanpa suara, agar tidak mengganggu pengeras suara sekolah).
   - Klik **+ Tambah Alarm**, ketik jam 1–2 menit dari jam sekarang (mengetik 4 angka mis. `0730` otomatis diformat menjadi `07:30`), lalu amati popup peringatan dan bunyi bel utama.
 - **System Tray:** Menutup jendela lewat tombol `×` akan mengecilkan aplikasi ke system tray (scheduler tetap aktif tiap 500 ms). Klik kanan ikon tray untuk *Buka*, *Bunyikan sekarang*, *Jeda hari ini*, atau *Keluar*.
+- **Jadwal Sholat & Alarm Adzan:** Buka tab **Jadwal Sholat** di panel kiri untuk melihat 8 waktu sholat hari ini, hitung mundur, mengganti kota, dan mengatur alarm adzan (lihat panduan lengkap di bawah).
 - **Tampilan & Tema:** Buka menu **Pengaturan** untuk mengganti mode *Terang / Gelap*, 5 palet warna Material Design 3, dan 4 pilihan font (`Roboto`, `Bahnschrift`, `Lato`, `Segoe UI`), atau aktifkan **Kunci PIN**.
+
+## Cara Pakai Jadwal Sholat & Alarm Adzan
+
+Modul **Jadwal Sholat** bekerja independen dari jadwal bel sekolah (terpisah dari `data/schedule.json`) dan tetap berjalan saat aplikasi berada di system tray.
+
+1. **Melihat Jadwal & Mode Offline:**
+   - Buka tab **Jadwal Sholat** di sidebar untuk melihat 8 waktu hari ini (*Imsak, Subuh, Terbit, Dhuha, Dzuhur, Ashar, Maghrib, Isya*) serta hitung mundur ke sholat berikutnya. Ringkasan sholat berikutnya juga tampil di halaman **Jam Besar**.
+   - Aplikasi otomatis mengunduh jadwal sebulan penuh dari **MyQuran API v2** (dengan cadangan otomatis ke **Kemenag SIHAT** bila MyQuran gagal) dan menyimpannya ke `data/prayer_times.json`.
+   - Jika komputer sedang **offline**, aplikasi otomatis memakai jadwal yang tersimpan di cache dan menampilkan status offline beserta waktu pembaruan terakhir — bel sekolah tetap berjalan normal tanpa terganggu.
+   - Klik **Perbarui Jadwal** kapan saja untuk mengunduh ulang jadwal bulan berjalan.
+2. **Mengganti Kota:**
+   - Kota default awal adalah **KOTA JAKARTA** (ID `1301`).
+   - Di tab **Jadwal Sholat** bagian **Kota Jadwal Sholat**, ketik nama kota pada kotak pencarian (misalnya `Depok`, `Bandung`, `Surabaya`, atau `Medan`) — daftar seluruh kota diambil dari MyQuran `/kota/semua`.
+   - Klik nama kota yang diinginkan. Pilihan langsung tersimpan di `data/prayer_config.json`, cache kota lama dibersihkan, dan jadwal bulan berjalan untuk kota baru otomatis dimuat.
+3. **Mengatur File Suara Adzan & Toggle Sholat:**
+   - Di bagian **Alarm Adzan Otomatis**, aktifkan/nonaktifkan toggle global atau atur masing-masing dari 5 waktu wajib (*Subuh, Dzuhur, Ashar, Maghrib, Isya*) langsung pada tabel **Jadwal Hari Ini**.
+   - Klik **Pilih...** untuk memilih file audio adzan (MP3/WAV); file akan disalin otomatis ke `data/sounds/`. Jika file kosong atau tidak ditemukan, alarm adzan memakai **beep bawaan** dan mencatat peringatan di log.
+   - Atur **Volume** lalu uji menggunakan tombol **Tes Adzan** dan **Stop Adzan**.
+   - Alarm adzan berbunyi tepat di waktunya (tanpa peringatan 5 menit) dan tidak pernah membatalkan atau dibatalkan oleh jadwal bel sekolah.
 
 ## Menjalankan Unit Test
 
@@ -65,14 +85,15 @@ File hasil build berada di `target\release\bel-sekolah.exe` (~6 MB, `windows_sub
 - **Peringatan Visual Tanpa Bunyi:** popup desktop mandiri bergaya Material Design 3 yang mengikuti tema & font aktif (default 5 menit sebelum bel, bisa diatur 0–30 menit); menutup popup tidak pernah membatalkan bel utama.
 - **Suara Custom & Fallback Aman:** dukungan MP3/WAV per alarm dengan volume masing-masing, otomatis fallback ke beep bawaan bila file suara kosong/hilang/rusak.
 - **Template, Tanggal Khusus & Backup:** 5 preset otomatis (`Normal`, `Upacara Senin`, `Ramadhan`, `Ujian`, `Libur`), penjadwalan tanggal khusus (`DD-MM-YYYY`), serta Backup/Restore JSON.
-- **Jam Besar & Mode Fokus:** jam digital layar penuh dengan hitung mundur bel berikutnya.
+- **Jadwal Sholat & Alarm Adzan:** 8 waktu sholat harian dari MyQuran API v2 (cadangan Kemenag SIHAT) dengan cache bulanan offline (`data/prayer_times.json`), pemilih kota se-Indonesia (default `KOTA JAKARTA`), toggle adzan global & per waktu sholat, file audio adzan custom + Tes/Stop Adzan, serta ringkasan di Jam Besar.
+- **Jam Besar & Mode Fokus:** jam digital layar penuh dengan hitung mundur bel berikutnya dan ringkasan sholat berikutnya.
 - **Keamanan & Auto-start:** Kunci PIN untuk mencegah perubahan tak sengaja, serta Auto-start Windows dengan normalisasi direktori kerja otomatis saat PC restart.
 
 ## Struktur Proyek
 
 ```text
 bel-sekolah/
-  Cargo.toml              # eframe 0.31 (glow), egui, rodio, chrono, serde, rfd, tray-icon
+  Cargo.toml              # eframe 0.31 (glow), egui, rodio, chrono, serde, rfd, tray-icon, ureq
   build.rs                # menyematkan assets/app.rc (ikon .ico + VERSIONINFO) via rc.exe
   assets/
     app.rc                # resource ikon & metadata Windows
@@ -83,6 +104,8 @@ bel-sekolah/
     sounds/.gitkeep       # folder opsional aset suara lokal (diabaikan git)
   data/
     schedule.json         # contoh jadwal bel (format JSON ramah manusia)
+    prayer_config.json    # konfigurasi kota & alarm adzan (dibuat otomatis, diabaikan git)
+    prayer_times.json     # cache jadwal sholat bulanan offline (dibuat otomatis, diabaikan git)
     sounds/.gitkeep       # salinan file audio pilihan user (diabaikan git)
   installer/
     BelSekolah.iss        # script Inno Setup 6
@@ -92,6 +115,7 @@ bel-sekolah/
     Lepas-BelSekolah.ps1
   src/
     main.rs               # BelApp, scheduler background, autostart, normalisasi CWD
+    prayer.rs             # fetch jadwal sholat MyQuran/SIHAT, cache bulanan, evaluasi alarm adzan
     schedule.rs           # model Alarm/Days/Schedule, Template, SpecialDates, PinConfig
     scheduler.rs          # perhitungan bel berikutnya, peringatan, jendela 10 detik
     audio.rs              # pemutar MP3/WAV + fallback beep + Bel Darurat
