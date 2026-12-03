@@ -6,7 +6,7 @@ Hasil build rilis berupa satu executable native (~6,8 MB) tanpa WebView, tanpa E
 ## Unduh Siap Pakai (Windows 10/11 64-bit)
 
 Untuk langsung memakai tanpa install Rust, unduh installer atau versi portable dari halaman [GitHub Releases](https://github.com/afirmansyah26-code/bel-sekolah/releases):
-- **Installer Wizard (`.exe`):** jalankan `BelSekolah-Setup-0.1.2-win64.exe` (selalu memasang per-user ke `%LOCALAPPDATA%\BelSekolah` tanpa hak Admin, mencegah duplikasi aplikasi saat klik ikon desktop dari tray, otomatis membuat cadangan jadwal sebelum upgrade, dan aman memperbarui instalasi lama tanpa menimpa jadwal, audio, tema, jadwal sholat, atau PIN).
+- **Installer Wizard (`.exe`):** jalankan `BelSekolah-Setup-0.1.3-win64.exe` (memasang per-user ke `%LOCALAPPDATA%\BelSekolah` tanpa hak Admin, otomatis mendeteksi instalasi lama baik dari installer maupun paket portable serta memelihara instalasi All-Users sebelumnya, mencegah duplikasi aplikasi saat klik ikon desktop dari tray, otomatis membuat cadangan jadwal sebelum upgrade, dan aman memperbarui instalasi lama tanpa menimpa jadwal, audio, tema, jadwal sholat, atau PIN).
 - **Portable (`.zip`):** ekstrak lalu jalankan `bel-sekolah.exe` langsung (atau jalankan `Pasang-BelSekolah.bat`).
 
 ## Mulai Cepat (Mencoba & Build dari Source)
@@ -84,7 +84,7 @@ File hasil build berada di `target\release\bel-sekolah.exe` (~6,8 MB, `windows_s
 ### 2. Menyiapkan folder portable & installer
 1. Salin `target\release\bel-sekolah.exe`, folder `data\` (minimal `data\schedule.json`), folder `assets\icon.ico` (+ opsional `assets\fonts\Roboto-Regular.ttf` & `Roboto-Medium.ttf`), serta skrip `installer\Pasang-BelSekolah.*` dan `installer\Lepas-BelSekolah.*` ke folder `dist\BelSekolah\`.
 2. Jalankan langsung `bel-sekolah.exe` untuk mode portable, **atau** jalankan `Pasang-BelSekolah.bat` untuk memasang ke `%LOCALAPPDATA%\BelSekolah` lengkap dengan shortcut Desktop, Start Menu, dan opsi **Auto-start Windows**.
-3. Untuk membuat installer tunggal `.exe` (`dist\BelSekolah-Setup-0.1.2-win64.exe`), kompilasi [installer/BelSekolah.iss](installer/BelSekolah.iss) menggunakan [Inno Setup 6/7](https://jrsoftware.org/isinfo.php):
+3. Untuk membuat installer tunggal `.exe` (`dist\BelSekolah-Setup-0.1.3-win64.exe`), kompilasi [installer/BelSekolah.iss](installer/BelSekolah.iss) menggunakan [Inno Setup 6/7](https://jrsoftware.org/isinfo.php):
    ```powershell
    & "C:\Program Files\Inno Setup 7\ISCC.exe" installer\BelSekolah.iss
    ```
