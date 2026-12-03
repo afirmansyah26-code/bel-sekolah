@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag rilis yang akan dibuat/diperbarui (contoh: v0.1.1)'
+        description: 'Tag rilis yang akan dibuat/diperbarui (contoh: v0.1.2)'
         required: true
-        default: 'v0.1.1'
+        default: 'v0.1.2'
 
 permissions:
   contents: write
@@ -97,7 +97,9 @@ jobs:
             }
             $alarm
           })
-          $sched | ConvertTo-Json -Depth 6 | Set-Content "$dist\data\schedule.json" -Encoding UTF8
+          $jsonText = $sched | ConvertTo-Json -Depth 6
+          $absSched = Join-Path (Resolve-Path $dist).Path 'data\schedule.json'
+          [System.IO.File]::WriteAllText($absSched, $jsonText, [System.Text.UTF8Encoding]::new($false))
 
           foreach ($a in $sched.alarms) {
             if ($a.sound -and -not (Test-Path (Join-Path $dist $a.sound))) {

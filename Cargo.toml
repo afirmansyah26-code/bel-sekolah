@@ -1,6 +1,6 @@
 [package]
 name = "bel-sekolah"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Aplikasi bel sekolah desktop, ringan, Rust murni (egui) — pengganti Free Alarm Clock"
 license = "MIT"

@@ -166,18 +166,28 @@ pub struct BelApp {
     scheduler_stop: Arc<AtomicBool>,
     #[cfg(windows)]
     hwnd: Option<isize>,
+    #[cfg(windows)]
+    single_instance: Option<Arc<win32::SingleInstanceGuard>>,
 }
 
 impl Drop for BelApp {
     fn drop(&mut self) {
         self.scheduler_stop.store(true, Ordering::Relaxed);
         #[cfg(windows)]
-        win32::close_warning_popup();
+        {
+            if let Some(guard) = &self.single_instance {
+                guard.signal_wake();
+            }
+            win32::close_warning_popup();
+        }
     }
 }
 
 impl BelApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        #[cfg(windows)] single_instance: Option<Arc<win32::SingleInstanceGuard>>,
+    ) -> Self {
         #[cfg(windows)]
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(raw_window_handle::RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
@@ -296,6 +306,8 @@ impl BelApp {
             scheduler_stop: Arc::clone(&scheduler_stop),
             #[cfg(windows)]
             hwnd,
+            #[cfg(windows)]
+            single_instance: single_instance.clone(),
         };
 
         // Jalankan scheduler di thread background tiap 500 ms agar bel & peringatan
@@ -307,11 +319,23 @@ impl BelApp {
             Arc::clone(&scheduler_stop),
         );
 
+        #[cfg(windows)]
+        if let Some(guard) = single_instance {
+            spawn_wake_listener(
+                guard,
+                Arc::clone(&shared),
+                hwnd,
+                cc.egui_ctx.clone(),
+                Arc::clone(&scheduler_stop),
+            );
+        }
+
         // Eksekusi aksi tray langsung di callback MenuEvent supaya Bunyikan, Jeda,
         // Buka, dan Keluar tetap jalan walaupun update() dijeda saat window di-tray.
         let audio_ctrl = app.audio.control();
         let state_cb = Arc::clone(&shared);
         let stop_cb = Arc::clone(&scheduler_stop);
+        let ctx_cb = cc.egui_ctx.clone();
         let on_action = Box::new(move |action: TrayAction| {
             let stamp = |line: &str| {
                 log::append(line);
@@ -319,25 +343,13 @@ impl BelApp {
             };
             match action {
                 TrayAction::Open => {
-                    let line = stamp("Window dibuka dari tray.");
-                    #[cfg(windows)]
-                    let rect = if let Ok(mut s) = state_cb.lock() {
-                        s.in_tray = false;
-                        s.pending_logs.push(line);
-                        s.saved_rect
-                    } else {
-                        None
-                    };
-                    #[cfg(not(windows))]
-                    if let Ok(mut s) = state_cb.lock() {
-                        s.in_tray = false;
-                        s.pending_open = true;
-                        s.pending_logs.push(line);
-                    }
-                    #[cfg(windows)]
-                    if let Some(hwnd) = hwnd {
-                        win32::show_from_tray(hwnd, rect);
-                    }
+                    restore_window_from_tray(
+                        &state_cb,
+                        #[cfg(windows)]
+                        hwnd,
+                        &ctx_cb,
+                        "Window dibuka dari tray.",
+                    );
                 }
                 TrayAction::Ring => {
                     audio_ctrl.play_beep(1.0);
@@ -1148,6 +1160,65 @@ impl eframe::App for BelApp {
     }
 }
 
+/// Pulihkan jendela dari System Tray (atau bawa ke depan) dan catat ke log.
+/// Dipakai bersama oleh menu tray "Buka" dan sinyal single-instance dari shortcut desktop.
+fn restore_window_from_tray(
+    state: &Arc<Mutex<SharedState>>,
+    #[cfg(windows)] hwnd: Option<isize>,
+    ctx: &egui::Context,
+    log_msg: &str,
+) {
+    log::append(log_msg);
+    let stamped = format!("{} {}", Local::now().format("%H:%M:%S"), log_msg);
+    #[cfg(windows)]
+    let rect = if let Ok(mut s) = state.lock() {
+        s.in_tray = false;
+        s.pending_logs.push(stamped);
+        s.saved_rect
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    if let Ok(mut s) = state.lock() {
+        s.in_tray = false;
+        s.pending_open = true;
+        s.pending_logs.push(stamped);
+    }
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd {
+        win32::show_from_tray(hwnd, rect);
+    }
+    ctx.request_repaint();
+}
+
+#[cfg(windows)]
+fn spawn_wake_listener(
+    guard: Arc<win32::SingleInstanceGuard>,
+    shared: Arc<Mutex<SharedState>>,
+    hwnd: Option<isize>,
+    ctx: egui::Context,
+    stop: Arc<AtomicBool>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("bel-wake-listener".to_string())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if !guard.wait_for_wake() {
+                    break;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                restore_window_from_tray(
+                    &shared,
+                    hwnd,
+                    &ctx,
+                    "Aplikasi sudah berjalan; jendela ditampilkan kembali.",
+                );
+            }
+        });
+}
+
 fn app_window_icon() -> egui::IconData {
     egui::IconData {
         rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
@@ -1180,6 +1251,11 @@ fn normalize_working_dir() {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    let single_instance = match win32::SingleInstanceGuard::acquire() {
+        Some(g) => Some(Arc::new(g)),
+        None => return Ok(()),
+    };
     normalize_working_dir();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1192,7 +1268,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Bel Sekolah",
         options,
-        Box::new(|cc| Ok(Box::new(BelApp::new(cc)))),
+        Box::new(move |cc| {
+            Ok(Box::new(BelApp::new(
+                cc,
+                #[cfg(windows)]
+                single_instance,
+            )))
+        }),
     )
 }
 

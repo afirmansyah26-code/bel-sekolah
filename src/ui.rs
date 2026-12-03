@@ -4966,27 +4966,7 @@ impl BelApp {
     }
 
     fn copy_sound_to_app(&self, path: &str) -> String {
-        if path.trim().is_empty() {
-            return String::new();
-        }
-        let src = std::path::Path::new(path);
-        let Some(name) = src.file_name() else {
-            return path.to_string();
-        };
-        if path.contains("data/sounds")
-            || path.contains("data\\sounds")
-            || path.contains("assets/sounds")
-            || path.contains("assets\\sounds")
-        {
-            return path.to_string();
-        }
-        let dest_dir = std::path::Path::new("data/sounds");
-        let _ = std::fs::create_dir_all(dest_dir);
-        let dest = dest_dir.join(name);
-        match std::fs::copy(src, &dest) {
-            Ok(_) => dest.to_string_lossy().to_string(),
-            Err(_) => path.to_string(),
-        }
+        copy_sound_into_dir(path, std::path::Path::new("data/sounds"))
     }
 
     pub fn backup_schedule(&mut self) {
@@ -5794,6 +5774,30 @@ fn format_countdown(total_secs: i64) -> String {
     }
 }
 
+/// Salin file audio pilihan ke folder `data/sounds/` aplikasi (lewati hanya jika
+/// path sumber memang sudah merujuk file yang sama di folder tujuan).
+fn copy_sound_into_dir(path: &str, dest_dir: &std::path::Path) -> String {
+    if path.trim().is_empty() {
+        return String::new();
+    }
+    let src = std::path::Path::new(path);
+    let Some(name) = src.file_name() else {
+        return path.to_string();
+    };
+    let _ = std::fs::create_dir_all(dest_dir);
+    let dest = dest_dir.join(name);
+    if let (Ok(src_canon), Ok(dest_canon)) = (std::fs::canonicalize(src), std::fs::canonicalize(&dest))
+    {
+        if src_canon == dest_canon {
+            return dest.to_string_lossy().to_string();
+        }
+    }
+    match std::fs::copy(src, &dest) {
+        Ok(_) => dest.to_string_lossy().to_string(),
+        Err(_) => path.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5854,5 +5858,28 @@ mod tests {
         assert_eq!(normalize_time_str("24:00"), None);
         assert_eq!(normalize_time_str("12:60"), None);
         assert_eq!(normalize_time_str("22:3"), None);
+    }
+
+    #[test]
+    fn copy_sound_copies_assets_sounds_into_app_data_dir() {
+        let base = std::env::temp_dir().join(format!("bel_sound_copy_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("assets").join("sounds");
+        let dest_dir = base.join("app").join("data").join("sounds");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src_file = src_dir.join("azan-mecca.mp3");
+        std::fs::write(&src_file, b"mp3data").unwrap();
+
+        let copied = copy_sound_into_dir(&src_file.to_string_lossy(), &dest_dir);
+        let expected = dest_dir.join("azan-mecca.mp3");
+        assert_eq!(copied, expected.to_string_lossy());
+        assert!(expected.exists(), "file dari assets/sounds harus disalin ke data/sounds");
+
+        // Memilih file yang sudah berada di data/sounds tidak boleh gagal menimpa dirinya sendiri.
+        let same = copy_sound_into_dir(&copied, &dest_dir);
+        assert_eq!(same, expected.to_string_lossy());
+        assert_eq!(std::fs::read(&expected).unwrap(), b"mp3data");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -2,11 +2,11 @@
 ; Cara kompilasi lokal:
 ;   "C:\Program Files\Inno Setup 7\ISCC.exe" installer\BelSekolah.iss
 ; Override versi / direktori (mis. dari GitHub Actions):
-;   ISCC.exe /DMyAppVersion=0.1.1 installer\BelSekolah.iss
+;   ISCC.exe /DMyAppVersion=0.1.2 installer\BelSekolah.iss
 
 #define MyAppName "Bel Sekolah"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.1.2"
 #endif
 #ifndef MySourceDir
   #define MySourceDir "..\dist\BelSekolah"
@@ -37,7 +37,6 @@ UsePreviousGroup=yes
 UsePreviousTasks=yes
 DirExistsWarning=no
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#MyOutputDir}
 OutputBaseFilename=BelSekolah-Setup-{#MyAppVersion}-win64
 SetupIconFile=..\assets\icon.ico
@@ -142,10 +141,34 @@ begin
   Result := True;
 end;
 
+procedure BackupUserDataBeforeUpgrade;
+var
+  DataDir: String;
+  BackupDir: String;
+  Stamp: String;
+begin
+  DataDir := ExpandConstant('{app}\data');
+  if not DirExists(DataDir) then
+    Exit;
+
+  Stamp := GetDateTimeString('yyyymmdd-hhnnss', '-', '-');
+  BackupDir := DataDir + '\backups';
+  ForceDirectories(BackupDir);
+
+  if FileExists(DataDir + '\schedule.json') then
+    FileCopy(DataDir + '\schedule.json', BackupDir + '\schedule.before-upgrade-' + Stamp + '.json', False);
+  if FileExists(DataDir + '\prayer_config.json') then
+    FileCopy(DataDir + '\prayer_config.json', BackupDir + '\prayer_config.before-upgrade-' + Stamp + '.json', False);
+  if FileExists(DataDir + '\special_dates.json') then
+    FileCopy(DataDir + '\special_dates.json', BackupDir + '\special_dates.before-upgrade-' + Stamp + '.json', False);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  // Tetap hentikan instance lama untuk mode instalasi silent (/SILENT /VERYSILENT).
+  // Tetap hentikan instance lama untuk mode instalasi silent (/SILENT /VERYSILENT),
+  // lalu buat backup otomatis jadwal sebelum upgrade berjalan.
   StopRunningBelSekolah;
+  BackupUserDataBeforeUpgrade;
   Result := '';
 end;
 

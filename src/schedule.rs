@@ -197,6 +197,13 @@ pub struct Schedule {
     pub alarms: Vec<Alarm>,
 }
 
+/// Baca file JSON (aman terhadap UTF-8 BOM yang kadang dibuat editor/PowerShell Windows).
+pub fn read_json_file<T: de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("gagal membaca file: {e}"))?;
+    let clean = raw.trim_start_matches('\u{feff}');
+    serde_json::from_str::<T>(clean).map_err(|e| format!("format JSON tidak valid: {e}"))
+}
+
 impl Schedule {
     pub fn data_path() -> PathBuf {
         // Starter: pakai folder data/ di sebelah exe / di folder project saat `cargo run`.
@@ -215,10 +222,8 @@ impl Schedule {
 
     pub fn load() -> Schedule {
         let path = Self::data_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(s) = serde_json::from_str::<Schedule>(&text) {
-                return s;
-            }
+        if let Ok(s) = read_json_file::<Schedule>(&path) {
+            return s;
         }
         Schedule {
             app: "Bel Sekolah".to_string(),
@@ -247,9 +252,7 @@ impl Schedule {
 
     /// Baca & validasi jadwal dari file JSON backup sebelum menimpa jadwal aktif.
     pub fn import_from(path: &Path) -> Result<Schedule, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("gagal membaca file: {e}"))?;
-        let mut schedule: Schedule =
-            serde_json::from_str(&text).map_err(|e| format!("format JSON tidak valid: {e}"))?;
+        let mut schedule: Schedule = read_json_file(path)?;
 
         for alarm in &schedule.alarms {
             if alarm.time_parsed().is_none() {
@@ -504,11 +507,9 @@ impl SpecialDates {
     }
 
     pub fn load_from(path: &Path) -> SpecialDates {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(mut s) = serde_json::from_str::<SpecialDates>(&text) {
-                s.entries.sort_by(|a, b| a.date.cmp(&b.date));
-                return s;
-            }
+        if let Ok(mut s) = read_json_file::<SpecialDates>(path) {
+            s.entries.sort_by(|a, b| a.date.cmp(&b.date));
+            return s;
         }
         SpecialDates::default()
     }
@@ -613,12 +614,7 @@ impl PinConfig {
     }
 
     pub fn load_from(path: &Path) -> PinConfig {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(cfg) = serde_json::from_str::<PinConfig>(&text) {
-                return cfg;
-            }
-        }
-        PinConfig::default()
+        read_json_file::<PinConfig>(path).unwrap_or_default()
     }
 
     pub fn is_set(&self) -> bool {
@@ -714,10 +710,8 @@ impl Template {
     }
 
     pub fn load_from(path: &Path) -> Result<Template, String> {
-        let text =
-            fs::read_to_string(path).map_err(|e| format!("gagal membaca template: {e}"))?;
-        let mut tpl: Template =
-            serde_json::from_str(&text).map_err(|e| format!("format template tidak valid: {e}"))?;
+        let mut tpl: Template = read_json_file(path)
+            .map_err(|e| format!("template invalid ({e})"))?;
         for alarm in &tpl.schedule.alarms {
             if alarm.time_parsed().is_none() {
                 return Err(format!(
@@ -1113,5 +1107,17 @@ mod tests {
         cfg.clear();
         cfg.save_to(&path).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn read_json_file_strips_utf8_bom() {
+        let path = std::env::temp_dir().join("bel-sekolah-test-bom.json");
+        let _ = fs::remove_file(&path);
+        let bom_json = "\u{feff}{\"app\":\"Bel Sekolah\",\"timezone\":\"Asia/Jakarta\",\"warning_default_minutes\":5,\"alarms\":[]}";
+        fs::write(&path, bom_json.as_bytes()).unwrap();
+
+        let loaded = Schedule::import_from(&path).expect("JSON dengan UTF-8 BOM harus tetap terbaca");
+        assert_eq!(loaded.app, "Bel Sekolah");
+        let _ = fs::remove_file(&path);
     }
 }

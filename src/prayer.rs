@@ -214,17 +214,15 @@ impl PrayerConfig {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
-                if cfg.city_id.trim().is_empty() {
-                    cfg.city_id = DEFAULT_CITY_ID.to_string();
-                }
-                if cfg.city_name.trim().is_empty() {
-                    cfg.city_name = DEFAULT_CITY_NAME.to_string();
-                }
-                cfg.adzan_volume = cfg.adzan_volume.clamp(0.0, 1.0);
-                return cfg;
+        if let Ok(mut cfg) = crate::schedule::read_json_file::<Self>(path) {
+            if cfg.city_id.trim().is_empty() {
+                cfg.city_id = DEFAULT_CITY_ID.to_string();
             }
+            if cfg.city_name.trim().is_empty() {
+                cfg.city_name = DEFAULT_CITY_NAME.to_string();
+            }
+            cfg.adzan_volume = cfg.adzan_volume.clamp(0.0, 1.0);
+            return cfg;
         }
         Self::default()
     }
@@ -278,8 +276,7 @@ impl PrayerCache {
     }
 
     pub fn load_from(path: &Path) -> Option<Self> {
-        let text = fs::read_to_string(path).ok()?;
-        let cache: Self = serde_json::from_str(&text).ok()?;
+        let cache: Self = crate::schedule::read_json_file(path).ok()?;
         if cache.city_id.trim().is_empty() || cache.days.is_empty() {
             return None;
         }
@@ -414,10 +411,7 @@ pub fn load_cached_cities() -> Vec<PrayerCity> {
 }
 
 pub fn load_cached_cities_from(path: &Path) -> Vec<PrayerCity> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<PrayerCity>>(&s).ok())
-        .unwrap_or_default()
+    crate::schedule::read_json_file::<Vec<PrayerCity>>(path).unwrap_or_default()
 }
 
 pub fn save_cached_cities(cities: &[PrayerCity]) -> Result<(), String> {
@@ -583,8 +577,7 @@ impl CachedDailyVerse {
     }
 
     pub fn load_from(path: &Path) -> Option<Self> {
-        let text = fs::read_to_string(path).ok()?;
-        let v: Self = serde_json::from_str(&text).ok()?;
+        let v: Self = crate::schedule::read_json_file(path).ok()?;
         if v.reference.trim().is_empty() || v.text.trim().is_empty() {
             return None;
         }

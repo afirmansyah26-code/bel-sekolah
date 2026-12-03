@@ -128,6 +128,7 @@ extern "system" {
     fn InvalidateRect(hwnd: isize, rect: *const Rect, erase: i32) -> i32;
     fn TrackMouseEvent(tme: *mut TrackMouseEventStruct) -> i32;
     fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
+    fn AllowSetForegroundWindow(process_id: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -213,6 +214,22 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(module_name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(handle: isize) -> i32;
+    fn CreateMutexW(
+        security_attrs: *mut std::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> isize;
+    fn CreateEventW(
+        security_attrs: *mut std::ffi::c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> isize;
+    fn OpenEventW(desired_access: u32, inherit_handle: i32, name: *const u16) -> isize;
+    fn SetEvent(handle: isize) -> i32;
+    fn WaitForSingleObject(handle: isize, millis: u32) -> u32;
 }
 
 const GWL_STYLE: i32 = -16;
@@ -282,8 +299,96 @@ const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWCP_ROUND: u32 = 2;
 
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const EVENT_MODIFY_STATE: u32 = 0x0002;
+const WAIT_OBJECT_0: u32 = 0;
+const INFINITE_MS: u32 = 0xFFFF_FFFF;
+const ASFW_ANY: u32 = 0xFFFF_FFFF;
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\BelSekolahSingleInstanceMutex";
+const SINGLE_INSTANCE_WAKE_EVENT_NAME: &str = "Local\\BelSekolahShowWindowEvent";
+
 static POPUP_CLASS_ONCE: Once = Once::new();
 static WARNING_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Penjaga agar hanya satu proses `bel-sekolah.exe` berjalan per sesi user Windows.
+/// Jika aplikasi sudah berjalan (termasuk saat tersembunyi di System Tray), instance
+/// baru mengirim sinyal bangun agar jendela lama ditampilkan kembali lalu langsung keluar.
+pub struct SingleInstanceGuard {
+    mutex: isize,
+    wake_event: isize,
+}
+
+impl SingleInstanceGuard {
+    pub fn acquire() -> Option<Self> {
+        Self::acquire_named(SINGLE_INSTANCE_MUTEX_NAME, SINGLE_INSTANCE_WAKE_EVENT_NAME)
+    }
+
+    pub fn acquire_named(mutex_name: &str, event_name: &str) -> Option<Self> {
+        let mutex_w = to_wide(mutex_name);
+        let event_w = to_wide(event_name);
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null_mut(), 0, mutex_w.as_ptr());
+            let last_err = GetLastError();
+            if mutex == 0 {
+                // Jika pembuatan mutex ditolak (mis. kepemilikan sesi lain), anggap ada instance lain.
+                AllowSetForegroundWindow(ASFW_ANY);
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_w.as_ptr());
+                if ev != 0 {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+                return None;
+            }
+            if last_err == ERROR_ALREADY_EXISTS {
+                AllowSetForegroundWindow(ASFW_ANY);
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_w.as_ptr());
+                let ev = if ev != 0 {
+                    ev
+                } else {
+                    CreateEventW(std::ptr::null_mut(), 0, 0, event_w.as_ptr())
+                };
+                if ev != 0 {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+                CloseHandle(mutex);
+                return None;
+            }
+            let wake_event = CreateEventW(std::ptr::null_mut(), 0, 0, event_w.as_ptr());
+            Some(Self { mutex, wake_event })
+        }
+    }
+
+    /// Tunggu sinyal dari instance baru (`true` jika dibangunkan, `false` jika handle kosong/gagal).
+    pub fn wait_for_wake(&self) -> bool {
+        if self.wake_event == 0 {
+            return false;
+        }
+        unsafe { WaitForSingleObject(self.wake_event, INFINITE_MS) == WAIT_OBJECT_0 }
+    }
+
+    /// Bangunkan thread listener secara manual (mis. saat aplikasi hendak keluar bersih).
+    pub fn signal_wake(&self) {
+        if self.wake_event != 0 {
+            unsafe {
+                SetEvent(self.wake_event);
+            }
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if self.wake_event != 0 {
+                CloseHandle(self.wake_event);
+            }
+            if self.mutex != 0 {
+                CloseHandle(self.mutex);
+            }
+        }
+    }
+}
 
 fn is_valid_onscreen_rect((x, y, cx, cy): (i32, i32, i32, i32)) -> bool {
     x > -16000 && y > -16000 && cx >= 200 && cy >= 150
@@ -1176,7 +1281,48 @@ pub fn render_arabic_rgba(
 
 #[cfg(test)]
 mod tests {
-    use super::render_arabic_rgba;
+    use super::{SingleInstanceGuard, render_arabic_rgba};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    #[test]
+    fn single_instance_guard_blocks_duplicate_signals_wake_and_releases_on_drop() {
+        let pid = std::process::id();
+        let mutex_name = format!("Local\\BelSekolahTestMutex_{pid}");
+        let event_name = format!("Local\\BelSekolahTestEvent_{pid}");
+
+        let primary = Arc::new(
+            SingleInstanceGuard::acquire_named(&mutex_name, &event_name)
+                .expect("instance pertama harus berhasil memegang mutex"),
+        );
+
+        let woken = Arc::new(AtomicBool::new(false));
+        let primary_listener = Arc::clone(&primary);
+        let woken_listener = Arc::clone(&woken);
+        let handle = std::thread::spawn(move || {
+            if primary_listener.wait_for_wake() {
+                woken_listener.store(true, Ordering::SeqCst);
+            }
+        });
+
+        // Pastikan thread listener sudah masuk WaitForSingleObject sebelum sinyal dikirim.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // Instance kedua harus ditolak dan otomatis membangunkan listener instance pertama.
+        assert!(SingleInstanceGuard::acquire_named(&mutex_name, &event_name).is_none());
+        handle.join().unwrap();
+        assert!(
+            woken.load(Ordering::SeqCst),
+            "instance kedua harus mengirim sinyal bangun ke instance pertama"
+        );
+
+        // Setelah instance pertama ditutup/drop, instance baru boleh mengambil alih kembali.
+        drop(primary);
+        let reacquired = SingleInstanceGuard::acquire_named(&mutex_name, &event_name);
+        assert!(reacquired.is_some());
+    }
 
     #[test]
     fn arabic_gdi_renderer_draws_visible_rtl_pixels() {

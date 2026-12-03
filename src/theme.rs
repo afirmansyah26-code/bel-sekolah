@@ -215,10 +215,7 @@ impl ThemeConfig {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Self::default(),
-        }
+        crate::schedule::read_json_file::<Self>(path).unwrap_or_default()
     }
 
     pub fn save(&self) {
